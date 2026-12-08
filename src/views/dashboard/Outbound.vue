@@ -154,10 +154,14 @@ async function loadOrder() {
     focusSku()
   } catch (err) {
     if (!err.handledByInterceptor) {
-      showToast(err.response?.data?.error || '訂單不存在或不可出庫', 'error')
+      showToast(`${code}：${err.response?.data?.error || '訂單不存在或不可出庫'}`, 'error')
     }
     items.value = []
     pickingId.value = null
+    // 扫错 / 已出库 → 清空运单号框并聚焦，员工直接扫下一张（仓库 2026-12-08 要求）。
+    // 不清的话下一枪会接在旧号码后面。
+    orderInput.value = ''
+    focusOrder()
   } finally {
     loading.value = false
   }
