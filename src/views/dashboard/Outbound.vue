@@ -56,6 +56,46 @@ const skuInputEl = ref(null)
 // value = 'loading' | { product, master_data } | undefined (未预热)
 const labelCache = new Map()
 
+// 錯誤執貨（2026-12-08 仓库要求）：这张单扫到不在单上的条码 / 多扫 → 记下来，
+// 有记录才显示「錯誤執貨」按钮。按一下后端记一笔，清空去扫下一张（这张单不出库）。
+// 每项 { code, type: 'barcode' | 'qty' }
+const scanErrors = ref([])
+const mispicking = ref(false)
+const mispickStats = ref(null)   // { today, avg_per_day, rate, days } —— 页面顶部小字
+
+async function loadMispickStats() {
+  try {
+    mispickStats.value = await outbound.getMispickStats(30)
+  } catch {
+    // 统计拿不到不影响出库，静默
+  }
+}
+
+async function markMispick() {
+  if (!pickingId.value || mispicking.value || !scanErrors.value.length) return
+  const types = new Set(scanErrors.value.map((e) => e.type))
+  const reason = types.size > 1 ? 'both' : [...types][0]
+  mispicking.value = true
+  try {
+    await outbound.recordMispick(pickingId.value, {
+      reason,
+      wrongCodes: scanErrors.value.map((e) => e.code),
+      lines: items.value.map((it) => ({ sku: it.sku, scanned: it.scanned, required: it.required })),
+      trackingId: orderNumber.value,
+      subOrderNumber: subOrderNumber.value,
+    })
+    showToast('已記錄錯誤執貨，請掃下一張', 'warning')
+    reset()
+    loadMispickStats()
+  } catch (err) {
+    if (!err.handledByInterceptor) {
+      showToast(err.response?.data?.error || '記錄失敗，請再按一次', 'error')
+    }
+  } finally {
+    mispicking.value = false
+  }
+}
+
 const totalRequired = computed(() => items.value.reduce((s, i) => s + i.required, 0))
 const totalScanned  = computed(() => items.value.reduce((s, i) => s + i.scanned,  0))
 
@@ -104,6 +144,7 @@ async function loadOrder() {
       })),
     }))
     scanCache.clear()   // 换单 → 上一单的解析结果作废
+    scanErrors.value = []
     focusSku()
   } catch (err) {
     if (!err.handledByInterceptor) {
@@ -235,6 +276,7 @@ async function scanSku() {
   const item = hit && hit.item
   const comp = hit && hit.comp
   if (!item) {
+    scanErrors.value.push({ code, type: 'barcode' })
     showToast(`❌ 此訂單無 ${code}`, 'error')
     skuInput.value = ''
     skuInputEl.value?.focus()
@@ -245,6 +287,7 @@ async function scanSku() {
     showToast(`附加條碼 ${code} → ${comp ? comp.sku : item.sku}`, 'success')
   }
   if (item.scanned >= item.required) {
+    scanErrors.value.push({ code, type: 'qty' })
     showToast(`⚠️ ${item.sku} 已掃滿`, 'warning')
     skuInput.value = ''
     return
@@ -454,6 +497,7 @@ function reset({ focus = true } = {}) {
   orderNumber.value = ''
   subOrderNumber.value = ''
   pickingId.value = null
+  scanErrors.value = []
   labelCache.clear()
   if (focus) focusOrder()
 }
@@ -468,7 +512,10 @@ onDeactivated(() => {
 // onMounted = 第一次開;onActivated = KeepAlive 切返轉頭(onDeactivated
 // 已經清空咗,所以返到嚟一定係空白頁,聚焦運單號框啱晒)。
 onMounted(focusOrder)
-onActivated(focusOrder)
+onActivated(() => {
+  focusOrder()
+  loadMispickStats()   // 第一次开也会触发 onActivated（KeepAlive）
+})
 </script>
 
 <template>
@@ -512,6 +559,16 @@ onActivated(focusOrder)
           <span class="text-sm text-gray-500">是否列印</span>
         </div>
         <RefreshButton v-if="pickingId" :on-refresh="refreshNow" />
+        <!-- 錯誤執貨：这张单扫过错条码 / 多扫才出现，按一下记录并清空去扫下一张 -->
+        <button
+          v-if="pickingId && scanErrors.length"
+          class="g-btn g-btn-pink"
+          :disabled="mispicking"
+          title="拿錯貨：記錄一筆錯誤執貨，此單不出庫，清空後掃下一張"
+          @click="markMispick"
+        >
+          {{ mispicking ? '記錄中…' : '錯誤執貨' }}
+        </button>
         <button class="g-btn g-btn-teal" @click="reset()">重置</button>
         <button
           class="g-btn g-btn-blue"
@@ -532,6 +589,19 @@ onActivated(focusOrder)
           {{ validating ? '處理中…' : '強制出庫' }}
         </button>
       </div>
+    </div>
+
+    <!-- 錯誤執貨統計（近 30 日，平均只算有出貨的日子） -->
+    <div v-if="mispickStats" class="text-xs text-gray-500 mb-3 flex items-center gap-3 flex-wrap">
+      <span>今日錯誤執貨：<span class="font-semibold" :class="mispickStats.today ? 'text-red-600' : 'text-gray-700'">{{ mispickStats.today }}</span> 單</span>
+      <span class="text-gray-300">·</span>
+      <span :title="`近 ${mispickStats.days} 日共 ${mispickStats.total} 單，按 ${mispickStats.active_days} 個有出貨的日子平均`">
+        近 {{ mispickStats.days }} 日平均：<span class="font-semibold text-gray-700">{{ mispickStats.avg_per_day }}</span> 單/日
+      </span>
+      <span class="text-gray-300">·</span>
+      <span :title="`錯誤執貨 ÷（WMS 出庫單 ${mispickStats.outbound_orders} + 錯誤執貨）`">
+        拿錯率：<span class="font-semibold text-gray-700">{{ (mispickStats.rate * 100).toFixed(2) }}%</span>
+      </span>
     </div>
 
     <!-- 当前订单元信息（小行字，方便员工核对） -->

@@ -71,3 +71,30 @@ export function validateOutbound(pickingId, quantities, force = false) {
 export function resolveScan(pickingId, code) {
   return http.get(`/warehouse/outbound/${pickingId}/scan`, { params: { code } })
 }
+
+/**
+ * 錯誤執貨 —— 扫到不在单上的条码 / 多扫时，员工按「錯誤執貨」记一笔（2026-12-08 仓库要求）。
+ * 这张单不出库、不动库存。
+ *
+ * @param {number} pickingId
+ * @param {{reason: 'barcode'|'qty'|'both', wrongCodes: string[],
+ *          lines: Array<{sku, scanned, required}>, trackingId, subOrderNumber}} payload
+ * @returns 200 { success: true, id }
+ */
+export function recordMispick(pickingId, { reason, wrongCodes, lines, trackingId, subOrderNumber }) {
+  return http.post(`/warehouse/outbound/${pickingId}/mispick`, {
+    reason,
+    wrong_codes: wrongCodes,
+    lines,
+    tracking_id: trackingId,
+    sub_order_number: subOrderNumber,
+  })
+}
+
+/**
+ * 近 N 天（含今天，香港时间）错误执货统计。
+ * @returns 200 { today, days, total, active_days, avg_per_day, outbound_orders, rate }
+ */
+export function getMispickStats(days = 30) {
+  return http.get('/warehouse/outbound/mispick/stats', { params: { days } })
+}
