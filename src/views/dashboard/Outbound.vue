@@ -71,9 +71,15 @@ async function loadMispickStats() {
   }
 }
 
+// 拿少货（例：要 3 件只拿了 1 件）也算錯誤執貨（仓库 2026-12-08 补充）：
+// 已经扫了至少一件、但还没扫满 → 也显示按钮，原因记「數量不符」
+const isShort = computed(() => totalScanned.value > 0 && totalScanned.value < totalRequired.value)
+const canMispick = computed(() => !!pickingId.value && (scanErrors.value.length > 0 || isShort.value))
+
 async function markMispick() {
-  if (!pickingId.value || mispicking.value || !scanErrors.value.length) return
+  if (!canMispick.value || mispicking.value) return
   const types = new Set(scanErrors.value.map((e) => e.type))
+  if (isShort.value) types.add('qty')
   const reason = types.size > 1 ? 'both' : [...types][0]
   mispicking.value = true
   try {
@@ -559,9 +565,9 @@ onActivated(() => {
           <span class="text-sm text-gray-500">是否列印</span>
         </div>
         <RefreshButton v-if="pickingId" :on-refresh="refreshNow" />
-        <!-- 錯誤執貨：这张单扫过错条码 / 多扫才出现，按一下记录并清空去扫下一张 -->
+        <!-- 錯誤執貨：这张单扫过错条码 / 多扫 / 拿少了（扫了但没扫满）才出现，按一下记录并清空去扫下一张 -->
         <button
-          v-if="pickingId && scanErrors.length"
+          v-if="canMispick"
           class="g-btn g-btn-pink"
           :disabled="mispicking"
           title="拿錯貨：記錄一筆錯誤執貨，此單不出庫，清空後掃下一張"
