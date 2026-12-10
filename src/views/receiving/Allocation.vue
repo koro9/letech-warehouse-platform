@@ -663,7 +663,9 @@ async function saveData() {
           multiplier: c.multiplier,
           tpl: parseInt(c.tpl) || 0,
         })),
-        box_qty: parseInt(r.box_qty) || 0,
+        // 箱入只在员工真的改过那一格时才送(后端写回供应商箱规);
+        // 没改就不送,免得把画面上的默认值(例如冇资料时的 1)存进去
+        ...(r.box_qty_edited ? { box_qty: parseInt(r.box_qty) || 0, box_qty_edited: true } : {}),
         remarks: (r.remarks || '').trim(),
         _last_modified_at: r.last_modified_at,
       }))
@@ -1182,14 +1184,21 @@ onActivated(_autoLoadFromQuery)
                     </span>
                   </td>
                   <td class="px-2.5 py-2 text-center">
+                    <!-- 箱入 = 供应商箱规(Odoo 产品「采购」tab 的 Carton Qty);
+                         box_qty_missing = 供应商行冇资料、显示默认 1 → 橙底橙字提示。
+                         员工改了就当已确认,恢复正常颜色,保存时写回供应商箱规。 -->
                     <input
                       :value="row.box_qty || ''"
-                      @input="(e) => { row.box_qty = parseInt(e.target.value) || 0; markDirty(row); }"
+                      @input="(e) => { row.box_qty = parseInt(e.target.value) || 0; row.box_qty_edited = true; markDirty(row); }"
                       type="number"
                       min="0"
                       placeholder="—"
                       class="w-12 p-1 border rounded text-center text-xs"
-                      style="border-color:#e5e7eb;"
+                      :class="row.box_qty_missing && !row.box_qty_edited ? 'font-bold' : ''"
+                      :style="row.box_qty_missing && !row.box_qty_edited
+                        ? 'border-color:#f97316;background:#fff7ed;color:#c2410c;'
+                        : 'border-color:#e5e7eb;'"
+                      :title="row.box_qty_missing && !row.box_qty_edited ? '供應商箱規未有資料，暫以 1 顯示' : ''"
                     />
                   </td>
                   <!-- 总箱数：前端只读显示 — 后端 store=True compute 字段（=ceil(qty/box_qty)）

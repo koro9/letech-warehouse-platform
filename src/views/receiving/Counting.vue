@@ -994,7 +994,11 @@ onActivated(_autoLoadFromQuery)
         </div>
         <div class="text-xs text-gray-400 mt-0.5 flex gap-1.5 flex-wrap">
           <span class="bg-gray-100 px-1.5 py-px rounded">SKU: {{ it.sku }}</span>
-          <span class="bg-gray-100 px-1.5 py-px rounded">箱入: {{ it.perBox || '—' }}</span>
+          <!-- perBoxMissing = 供应商箱规冇资料、显示默认 1 → 橙色提示 -->
+          <span v-if="it.perBoxMissing" class="px-1.5 py-px rounded font-bold"
+                style="background:#fff7ed;color:#c2410c;"
+                title="供應商箱規未有資料，暫以 1 顯示">箱入: {{ it.perBox }}（未有資料）</span>
+          <span v-else class="bg-gray-100 px-1.5 py-px rounded">箱入: {{ it.perBox || '—' }}</span>
           <span class="bg-gray-100 px-1.5 py-px rounded">共 {{ itemUnits(it) }} 件</span>
         </div>
       </div>
@@ -1038,7 +1042,11 @@ onActivated(_autoLoadFromQuery)
       </div>
       <div class="sum-card">
         <div class="text-[10px] text-gray-400">箱入</div>
-        <div class="text-xl font-extrabold" style="color:#E6A23C;">{{ curItem.perBox || '—' }}</div>
+        <div v-if="curItem.perBoxMissing" class="text-xl font-extrabold" style="color:#c2410c;"
+             title="供應商箱規未有資料，暫以 1 顯示">
+          {{ curItem.perBox }}<span class="text-[10px] font-bold ml-1">未有資料</span>
+        </div>
+        <div v-else class="text-xl font-extrabold" style="color:#E6A23C;">{{ curItem.perBox || '—' }}</div>
       </div>
       <div class="sum-card">
         <div class="text-[10px] text-gray-400">總件數</div>
