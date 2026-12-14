@@ -5,7 +5,21 @@ import { fileURLToPath, URL } from 'node:url'
 export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
+  // 版本号 = 构建时间（香港时间），如 2026.12.14-1530。
+  // 生产 dist 在 nginx 镜像里构建，部署仓库的 .dockerignore 排除了 vue-src/.git，拿不到 commit，
+  // 而每次部署都会重新构建，构建时间就是「线上这版是什么时候上的」。
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Hong_Kong', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date()).map((x) => [x.type, x.value]),
+  )
+  const appVersion = `${p.year}.${p.month}.${p.day}-${p.hour}${p.minute}`
+
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(command === 'build' ? appVersion : 'dev'),
+    },
     // 生产部署在 Odoo 同域的 /warehouse/ 下，所有内部路由 / asset 都带这个前缀；
     // dev server 直接挂在 localhost:5173/，不带前缀
     // 想自定义可以在 .env 里设 VITE_BASE_PATH

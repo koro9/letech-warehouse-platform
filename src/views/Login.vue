@@ -13,6 +13,8 @@ const barcode = ref('')
 const error = ref('')
 const loading = ref(false)
 const inputEl = ref(null)
+// 构建时注入（vite.config.js define），生产 = 构建时间，本地开发 = dev
+const appVersion = __APP_VERSION__
 
 // 触屏大屏（类似点餐机）没有实体键盘，Windows 桌面模式也不会自动弹软键盘 →
 // 有触屏就默认显示屏幕数字键盘；没触屏可手动点「屏幕鍵盤」打开
@@ -138,7 +140,7 @@ async function onOdooLogin() {
       </p>
 
       <p class="text-center text-xs text-gray-400 mt-6">
-        v{{ '0.1.0' }} · 不知道編號？聯絡主管
+        版本 {{ appVersion }} · 不知道編號？聯絡主管
       </p>
     </div>
   </div>
