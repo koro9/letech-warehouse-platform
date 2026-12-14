@@ -132,6 +132,9 @@ async function loadOrder() {
       required: it.required_qty,
       systemExpiry: it.system_expiry || '',   // 系统预留批次有效期
       scanned: 0,
+      // 触屏 −／＋／全數 要先扫到这一行一件才解锁（确认拿对货，AsaYau 2026-12-14 规格）
+      unlocked: false,
+      printed: 0,   // 这一行实际送去打印机的张数（「已印 N」）
       isBom: it.is_bom || false,
       components: (it.components || []).map((c) => ({
         sku: c.sku,
@@ -298,10 +301,11 @@ async function scanSku() {
   }
   if (item.scanned >= item.required) {
     scanErrors.value.push({ code, type: 'qty' })
-    showToast(`⚠️ ${item.sku} 已掃滿`, 'warning')
+    showToast(`⚠️ ${item.sku} 已經齊數`, 'warning')
     skuInput.value = ''
     return
   }
+  item.unlocked = true   // 扫到这一行（母件或子件）→ 解锁触屏按钮
 
   // 纯前端累加 — 不调 API，反应即时
   if (comp) {
@@ -322,21 +326,80 @@ async function scanSku() {
   // 背景预热标签数据（不打印，不阻塞）— 员工后续点 [🖨️] 时 cache 命中
   preloadLabel(item)
 
-  // toggle 开启 → 自动列印（iframe 方案不受 popup 拦截，可异步触发）
-  if (printAfterScan.value) {
-    await autoPrintLabelForItem(item)
-  }
+  // toggle 开启 → 扫一件印一张（背景排队，不挡下一枪）
+  if (printAfterScan.value) queuePrint(item, 1)
   focusSku()   // 打印后焦点会被抢走 → 拉回扫码框，方便连续扫
 
-  // 扫满整单 → 自动 validate（force=false 严格扫满）
+  await validateIfComplete()
+}
+
+// 扫满整单 → 自动 validate（force=false 严格扫满）。扫码、＋、全數补齐都走这里（Koro 2026-12-14 定：都自动出库）
+async function validateIfComplete() {
   if (totalScanned.value === totalRequired.value && totalRequired.value > 0) {
     await doValidate(false)
   }
 }
 
-/** 自动列印 — toggle 开启时 scanSku 调
- *  iframe 不受 popup blocker 限制，可以 await 后再 print。
- *  跟手动按钮 printLabelForItem 共用 cache，避免重复请求。
+// ============================================================
+// 触屏改数量 — −／＋／全數（Kiosk 触屏出库规格，AsaYau 2026-12-14）
+//   先扫一件解锁；数量 0 ~ 订单数；开「是否列印」时每加 1 件印 1 张，减不印。
+// ============================================================
+function qtyPlus(item) {
+  if (!item.unlocked || validating.value) return
+  if (item.scanned >= item.required) {
+    showToast(`⚠️ ${item.sku} 已經齊數`, 'warning')
+    return
+  }
+  addQty(item, 1)
+}
+
+function qtyMinus(item) {
+  if (!item.unlocked || validating.value || item.scanned <= 0) return
+  item.scanned -= 1   // 减不印、也不提示撕标签（规格已定）
+  focusSku()
+}
+
+function qtyFill(item) {
+  if (!item.unlocked || validating.value) return
+  const add = item.required - item.scanned
+  if (add <= 0) {
+    showToast(`⚠️ ${item.sku} 已經齊數`, 'warning')
+    return
+  }
+  addQty(item, add)
+}
+
+async function addQty(item, n) {
+  item.scanned += n
+  // 按钮加的是整件母件 → BOM 半套子件零头清掉（同扫母件）
+  if (item.isBom) item.components.forEach((c) => { c.scanned = 0 })
+  preloadLabel(item)
+  if (printAfterScan.value) queuePrint(item, n)
+  focusSku()
+  await validateIfComplete()
+}
+
+// 打印队列：一张一张送（全數加 16 件 = 排 16 次，跟逐件扫印出来的完全一样，不用「份數=16」）。
+// 背景跑，不挡员工继续扫下一行。
+let printChain = Promise.resolve()
+function queuePrint(item, n) {
+  if (!labelCandidates(item).length || n <= 0) return
+  printChain = printChain.then(async () => {
+    const labels = await resolveItemLabels(item)
+    // 用戶 spec 2026-06-18: 出库只打 Label Master 标签,不打条码标签。冇 master → 唔打 + tips。
+    if (!labels.length) {
+      showToast(`${item.sku} 冇 Label Master 標籤資料,未列印`, 'warning')
+      return
+    }
+    for (let i = 0; i < n; i++) {
+      await printLabels(labels, 1)
+      item.printed += 1
+    }
+  }).catch((e) => console.error('列印失敗', e))
+}
+
+/**
+ * Label Master 查找（自动列印 / 手动 🖨 共用 cache，避免重复请求）
  */
 // ── Label Master 候选条码 ──────────────────────────────────────
 // 重包装母件(如 ASA-114423A / FRIT-113427B)自己常无 master，真 master 在
@@ -387,18 +450,6 @@ async function resolveItemLabels(item) {
   return []
 }
 
-async function autoPrintLabelForItem(item) {
-  if (!labelCandidates(item).length) return  // 商品没条码就别打了
-  const labels = await resolveItemLabels(item)
-  // 用戶 spec 2026-06-18: 出库只打 Label Master 标签,不打条码标签。
-  //   冇 master 資料 → 咩都唔打 + 右上角 tips。
-  if (labels.length) {
-    printLabels(labels, 1)
-  } else {
-    showToast(`${item.sku} 冇 Label Master 標籤資料,未列印`, 'warning')
-  }
-}
-
 // ============================================================
 // 列印 — A 方案：手动按钮触发（跟旧系统一致）
 // ============================================================
@@ -417,19 +468,13 @@ function preloadLabel(item) {
   }
 }
 
-/** 员工手动点 [🖨️] 按钮 — 打印走 iframe(不受 popup 拦截)，可 await */
-async function printLabelForItem(item) {
+/** 员工手动点 [🖨️] 按钮 — 补印 1 张，不动出库数量；不管「是否列印」开关 */
+function printLabelForItem(item) {
   if (!labelCandidates(item).length) {
     showToast(`此商品無條碼`, 'warning')
     return
   }
-  const labels = await resolveItemLabels(item)
-  // 用戶 spec 2026-06-18: 只打 Label Master 标签,不打条码标签。冇 master → tips。
-  if (labels.length) {
-    printLabels(labels, 1)
-  } else {
-    showToast(`${item.sku} 冇 Label Master 標籤資料,未列印`, 'warning')
-  }
+  queuePrint(item, 1)
   focusSku()   // 手动打印后也把焦点拉回扫码框
 }
 
@@ -643,7 +688,8 @@ onActivated(() => {
             </td>
           </tr>
           <template v-for="it in items" :key="it.sku">
-            <tr>
+            <!-- 行高 ≥ 76px 方便手指点；齐数整行转浅绿 -->
+            <tr class="h-[76px]" :class="it.scanned >= it.required ? 'bg-green-50' : ''">
               <td class="font-mono font-semibold">{{ it.sku }}</td>
               <td>{{ it.name }}</td>
               <td class="hidden lg:table-cell font-mono text-base font-semibold text-gray-700">{{ it.barcode }}</td>
@@ -654,17 +700,60 @@ onActivated(() => {
                 {{ it.systemExpiry || '—' }}
               </td>
               <td class="text-center font-semibold">{{ it.required }}</td>
-              <td class="text-center font-bold" :class="it.scanned >= it.required ? 'text-green-600' : 'text-amber-600'">
-                {{ it.scanned }}
+              <!-- 出库数量：− / 数量 / ＋ / 全數（触屏，先扫一件解锁）。
+                   mousedown.prevent：按按钮不抢走扫码框焦点，扫码枪照常能打进去 -->
+              <td class="text-center">
+                <div class="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    class="w-14 h-14 rounded-lg border text-2xl font-bold select-none transition-colors"
+                    :class="it.unlocked && it.scanned > 0 && !validating
+                      ? 'bg-white border-gray-300 text-gray-700 active:bg-gray-100'
+                      : 'bg-gray-100 border-gray-200 text-gray-300 cursor-not-allowed'"
+                    :disabled="!it.unlocked || it.scanned <= 0 || validating"
+                    @mousedown.prevent
+                    @click="qtyMinus(it)"
+                  >−</button>
+                  <div class="w-16 text-center leading-tight">
+                    <div class="text-lg font-bold" :class="it.scanned >= it.required ? 'text-green-600' : 'text-amber-600'">
+                      {{ it.scanned }}<span class="text-gray-300 mx-0.5">/</span><span class="text-gray-500">{{ it.required }}</span>
+                    </div>
+                    <div v-if="!it.unlocked" class="text-[11px] text-gray-400 whitespace-nowrap">先掃一件解鎖</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="w-14 h-14 rounded-lg border text-2xl font-bold select-none transition-colors"
+                    :class="it.unlocked && !validating
+                      ? 'bg-white border-gray-300 text-gray-700 active:bg-gray-100'
+                      : 'bg-gray-100 border-gray-200 text-gray-300 cursor-not-allowed'"
+                    :disabled="!it.unlocked || validating"
+                    @mousedown.prevent
+                    @click="qtyPlus(it)"
+                  >＋</button>
+                  <button
+                    type="button"
+                    class="h-14 px-4 rounded-lg text-base font-semibold select-none whitespace-nowrap transition-colors"
+                    :class="it.scanned >= it.required
+                      ? 'bg-gray-200 text-gray-500 cursor-default'
+                      : it.unlocked && !validating
+                        ? 'bg-green-600 text-white active:bg-green-700'
+                        : 'bg-gray-100 text-gray-300 cursor-not-allowed'"
+                    :disabled="!it.unlocked || it.scanned >= it.required || validating"
+                    @mousedown.prevent
+                    @click="qtyFill(it)"
+                  >{{ it.scanned >= it.required ? '✓ 已齊' : '全數' }}</button>
+                </div>
               </td>
               <td class="text-center">
                 <button
                   class="g-btn g-btn-teal"
-                  style="padding:4px 12px;font-size:12px;"
+                  style="padding:10px 16px;font-size:16px;"
                   :disabled="it.scanned === 0"
-                  :title="it.scanned === 0 ? '請先掃描此商品' : '列印標籤'"
+                  :title="it.scanned === 0 ? '請先掃描此商品' : '補印 1 張標籤'"
+                  @mousedown.prevent
                   @click="printLabelForItem(it)"
                 >🖨️</button>
+                <div class="text-[11px] text-gray-400 mt-1">已印 {{ it.printed }}</div>
               </td>
             </tr>
             <!-- BOM 子件：仓库未组装时拣货员可改扫子件（凑套）。
