@@ -79,9 +79,12 @@ const systems = [
   { key: 'dashboard', label: '📤 出貨作業中心', shortLabel: '📤 出貨', home: { name: 'home' } },
   { key: 'receiving', label: '📦 PO 收貨平台',   shortLabel: '📦 收貨', home: { name: 'receiving-dashboard' } },
   { key: 'query',     label: '🔍 智能查詢',       shortLabel: '🔍 查詢', home: { name: 'query-home' } },
-  { key: 'stocktake', label: '📋 每日盤點',       shortLabel: '📋 盤點', home: { name: 'stocktake' } },
+  // 每日盤點暂时隐藏（2026-12-14 Koro：没人用；路由和页面保留，恢复时把这行解开即可）
+  // { key: 'stocktake', label: '📋 每日盤點',       shortLabel: '📋 盤點', home: { name: 'stocktake' } },
   { key: 'shelf',     label: '🏭 倉庫作業中心',   shortLabel: '🏭 倉庫', home: { name: 'shelf-structure' } },
-  { key: 'zonecount', label: '🧮 區域盤點',       shortLabel: '🧮 區域', home: { name: 'zone-overview' } },
+  // 年底盤點（le_stocktake）的錄入前端：沿用區域盤點的頁面（PDA 盲盤、電腦版派任務單 / 覆核），
+  // 原「區域盤點」菜單改名「盤點」（Koro 2026-12-14 定）
+  { key: 'zonecount', label: '🧮 盤點',           shortLabel: '🧮 盤點', home: { name: 'zone-overview' } },
 ]
 
 // 每个系统的侧边栏项 — 跟 demo 顺序对齐
@@ -153,7 +156,7 @@ const sectionTitle = computed(() => {
   if (currentSystem.value === 'query') return '查詢工具'
   if (currentSystem.value === 'stocktake') return '每日盤點'
   if (currentSystem.value === 'shelf') return '倉庫作業'
-  if (currentSystem.value === 'zonecount') return '區域盤點'
+  if (currentSystem.value === 'zonecount') return '盤點'
   if (currentSystem.value === 'me') return '個人中心'
   return 'MENU'
 })
