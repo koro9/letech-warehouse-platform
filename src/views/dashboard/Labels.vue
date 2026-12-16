@@ -25,6 +25,7 @@
 import { ref, onActivated, nextTick } from 'vue'
 import { labels as labelsApi } from '@/api'
 import { showToast } from '@/composables/useToast'
+import TouchKeypad from '@/components/TouchKeypad.vue'
 import {
   renderLabelEntry,
   printLabels,
@@ -146,9 +147,26 @@ function doPrint() {
   }
 }
 
-function spinQty(delta) {
-  const cur = parseInt(printQty.value) || 1
-  printQty.value = Math.max(1, cur + delta)
+// ── 份數：弹出数字键盘（触屏大屏用；电脑上也能直接打字）──
+const qtyPadOpen = ref(false)
+const qtyDraft = ref('')
+const qtyDraftEl = ref(null)
+
+function openQtyPad() {
+  qtyDraft.value = ''          // 空着开，直接按新数字，不用先删
+  qtyPadOpen.value = true
+  nextTick(() => qtyDraftEl.value?.focus())
+}
+
+function confirmQty() {
+  const n = parseInt(qtyDraft.value)
+  if (n > 0) printQty.value = n
+  closeQtyPad()
+}
+
+function closeQtyPad() {
+  qtyPadOpen.value = false
+  nextTick(() => inputEl.value?.focus())
 }
 
 // ============================================================
@@ -278,14 +296,12 @@ function previewMeta(renderType) {
         <div class="flex items-center gap-3 flex-wrap">
           <div class="flex items-center gap-2">
             <span class="text-xs text-gray-500">份數</span>
-            <div class="g-spinner">
-              <input :value="printQty" type="number" min="1"
-                     @input="printQty = parseInt($event.target.value) || 1" />
-              <div class="sp-btns">
-                <button @click="spinQty(1)" type="button">▲</button>
-                <button @click="spinQty(-1)" type="button">▼</button>
-              </div>
-            </div>
+            <!-- 触屏大屏没键盘：点数字弹出屏幕数字键盘 -->
+            <button type="button"
+                    class="h-12 min-w-[72px] px-4 rounded-lg border-2 border-gray-300 bg-white text-xl font-bold text-gray-800 hover:border-teal-400 active:bg-gray-50"
+                    @click="openQtyPad">
+              {{ printQty }}
+            </button>
           </div>
           <button class="g-btn g-btn-pink" style="padding:10px 26px;height:44px;"
                   :disabled="printing" @click="doPrint">
@@ -305,6 +321,30 @@ function previewMeta(renderType) {
           class="px-3 py-1.5 text-xs rounded border bg-white border-gray-200 text-gray-600 hover:border-teal-400 hover:text-teal-600 transition-colors font-mono"
           @click="reuseRecent(r)"
         >{{ r.sku || r.barcode }}</button>
+      </div>
+    </div>
+
+    <!-- ========== 份數数字键盘弹窗 ========== -->
+    <div v-if="qtyPadOpen" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+         @click.self="closeQtyPad">
+      <div class="bg-white rounded-xl shadow-xl w-full max-w-xs p-5">
+        <div class="flex items-center justify-between mb-3">
+          <span class="text-base font-bold text-gray-800">列印份數</span>
+          <button type="button" class="w-10 h-10 text-2xl text-gray-400" @click="closeQtyPad">×</button>
+        </div>
+        <input
+          ref="qtyDraftEl"
+          v-model="qtyDraft"
+          class="g-input w-full text-center text-3xl font-bold mb-3"
+          style="height:60px;"
+          inputmode="numeric"
+          maxlength="3"
+          :placeholder="String(printQty)"
+          @input="qtyDraft = qtyDraft.replace(/\D/g, '')"
+          @keydown.enter.prevent="confirmQty"
+          @keydown.esc="closeQtyPad"
+        />
+        <TouchKeypad v-model="qtyDraft" :maxlength="3" @enter="confirmQty" />
       </div>
     </div>
   </div>

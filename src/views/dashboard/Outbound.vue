@@ -379,8 +379,12 @@ async function addQty(item, n) {
   await validateIfComplete()
 }
 
-// 打印队列：一张一张送（全數加 16 件 = 排 16 次，跟逐件扫印出来的完全一样，不用「份數=16」）。
-// 背景跑，不挡员工继续扫下一行。
+// 打印队列：背景跑，不挡员工继续扫下一行。
+// 加 n 件 = 一个打印任务里放 n 份（n 页）。不能连发 n 次 print()：
+// 大屏 Chrome 静默打印时，上一个任务还没交给打印机就来下一个会被丢掉，
+// 现场「全數」5 件只出了 1 张就是这个原因（2026-12-16）。
+// 每个任务之后再隔一下，避免逐件扫印时两次 print() 挨得太近。
+const PRINT_GAP_MS = 1500
 let printChain = Promise.resolve()
 function queuePrint(item, n) {
   if (!labelCandidates(item).length || n <= 0) return
@@ -391,10 +395,9 @@ function queuePrint(item, n) {
       showToast(`${item.sku} 冇 Label Master 標籤資料,未列印`, 'warning')
       return
     }
-    for (let i = 0; i < n; i++) {
-      await printLabels(labels, 1)
-      item.printed += 1
-    }
+    await printLabels(labels, n)
+    item.printed += n
+    await new Promise((r) => setTimeout(r, PRINT_GAP_MS))
   }).catch((e) => console.error('列印失敗', e))
 }
 
