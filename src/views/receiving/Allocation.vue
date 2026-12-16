@@ -214,7 +214,17 @@ function tplSalesTitle(row) {
   const d = refOf(row)?.tpl
   const per = refData.value?.periods
   if (!d || !d.sources?.length) return ''
-  return `3PL 近4個完整週（${fmtDay(per?.w4_start)}～${fmtDay(per?.cutoff)}）實際 sales，按BOM折單件合計：${fmtN(d.sales_folded)}（只作參考；餘缺逐SKU判斷）`
+  return `3PL 近4個完整週（${fmtDay(per?.w4_start)}～${fmtDay(per?.cutoff)}）實際 sales，按BOM折單件合計：${fmtN(d.sales_folded)}（只作參考；餘缺逐SKU判斷）\n${afterCutoffText()}`
+}
+
+// 4 週截至上週日；之後到昨天的銷量只計入當月欄，不計入 3PL sales
+function afterCutoffText() {
+  const per = refData.value?.periods
+  if (!per?.cutoff || !per?.yesterday || per.yesterday <= per.cutoff) return '當月欄與4週截至同一日。'
+  const d = new Date(per.cutoff + 'T00:00:00Z')
+  d.setUTCDate(d.getUTCDate() + 1)
+  const from = d.toISOString().slice(0, 10)
+  return `${fmtDay(from)}～${fmtDay(per.yesterday)} 的銷量未計入（只計入當月欄），所以當月欄可能比4週多。`
 }
 
 // ---- 浮窗（銷售SKU明細 / 到期日批次）— Teleport 到 body；滑鼠移入可繼續看，點一下固定 ----
@@ -1853,6 +1863,9 @@ onActivated(_autoLoadFromQuery)
           <div class="px-3 pb-1 text-gray-500">
             <span class="font-semibold text-gray-700">月sales／缺貨天數</span>
             <span class="ml-1">3個完整月＋當月｜截至 {{ fmtDay(refData.periods.yesterday) }}</span>
+          </div>
+          <div v-if="tip.tab === 'tpl'" class="px-3 pb-1 text-amber-700">
+            表格「3PL sales」＝近4個完整週（{{ fmtDay(refData.periods.w4_start) }}～{{ fmtDay(refData.periods.cutoff) }}）；{{ afterCutoffText() }}
           </div>
           <div class="px-2 pb-1 overflow-x-auto">
             <table v-if="tipSources.length" class="w-full border-collapse">
