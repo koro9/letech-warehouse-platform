@@ -63,6 +63,11 @@ function prefetchViews() {
       import('@/views/shelf/Unshelved.vue'),
       import('@/views/shelf/MobilePutaway.vue'),
       import('@/views/shelf/ShelfManage.vue'),
+      // 年底盤點系統
+      import('@/views/ystk/Overview.vue'),
+      import('@/views/ystk/Deliveries.vue'),
+      import('@/views/ystk/Moves.vue'),
+      import('@/views/ystk/Diff.vue'),
       // 區域盤點
       import('@/views/zonecount/Overview.vue'),
       import('@/views/zonecount/Tasks.vue'),
@@ -82,9 +87,9 @@ const systems = [
   // 每日盤點暂时隐藏（2026-12-14 Koro：没人用；路由和页面保留，恢复时把这行解开即可）
   // { key: 'stocktake', label: '📋 每日盤點',       shortLabel: '📋 盤點', home: { name: 'stocktake' } },
   { key: 'shelf',     label: '🏭 倉庫作業中心',   shortLabel: '🏭 倉庫', home: { name: 'shelf-structure' } },
-  // 年底盤點（le_stocktake）的錄入前端：沿用區域盤點的頁面（PDA 盲盤、電腦版派任務單 / 覆核），
-  // 原「區域盤點」菜單改名「盤點」（Koro 2026-12-14 定）
-  { key: 'zonecount', label: '🧮 盤點',           shortLabel: '🧮 盤點', home: { name: 'zone-overview' } },
+  // 「盤點」= 年底盤點系統（le_stocktake，Koro 2026-12-16 定）：首頁是盤點系統總覽；
+  // 盤點錄入仍沿用區域盤點的任務單 / PDA，所以那幾頁掛在同一個菜單下面
+  { key: 'zonecount', label: '🧮 盤點',           shortLabel: '🧮 盤點', home: { name: 'ystk-overview' } },
 ]
 
 // 每个系统的侧边栏项 — 跟 demo 顺序对齐
@@ -131,11 +136,16 @@ const sidebars = {
     { name: 'shelf-putaway',   label: '手機上架',   icon: '📱' },
   ],
   // 區域盤點（年底大盤點）：一張任務單 = 一個員工 + 幾個貨架 + 一個時段
+  // 盤點：前四項是盤點系統（le_stocktake），後三項是盤點錄入（區域盤點的任務單 / 進度 / PDA 操作記錄）
+  // 區域盤點的「盤點結果」被「實盤差額」取代，路由保留不掛菜單
   zonecount: [
-    { name: 'zone-overview', label: '盤點總覽', icon: '📊' },
-    { name: 'zone-tasks',    label: '任務單',   icon: '🗂️' },
-    { name: 'zone-results',  label: '盤點結果', icon: '📑' },
-    { name: 'zone-logs',     label: '操作記錄', icon: '🕘' },
+    { name: 'ystk-overview',   label: '盤點總覽',   icon: '📊' },
+    { name: 'ystk-deliveries', label: '盤點出貨單', icon: '📤' },
+    { name: 'ystk-moves',      label: '盤點流水',   icon: '🧾' },
+    { name: 'ystk-diff',       label: '實盤差額',   icon: '⚖️' },
+    { name: 'zone-tasks',      label: '任務單',     icon: '🗂️' },
+    { name: 'zone-overview',   label: '錄入進度',   icon: '📈' },
+    { name: 'zone-logs',       label: '錄入記錄',   icon: '🕘' },
   ],
   // 個人中心：不占顶部 tab，从右上角使用者按钮的菜单进入
   me: [

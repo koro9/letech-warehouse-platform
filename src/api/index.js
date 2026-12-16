@@ -28,6 +28,7 @@ export * as po from './po'
 export * as stocktake from './stocktake'
 export * as shelf from './shelf'
 export * as zonecount from './zonecount'
+export * as ystk from './ystk'
 export * as app from './app'
 
 export { default as http } from './http'
