@@ -214,17 +214,7 @@ function tplSalesTitle(row) {
   const d = refOf(row)?.tpl
   const per = refData.value?.periods
   if (!d || !d.sources?.length) return ''
-  return `3PL 近4個完整週（${fmtDay(per?.w4_start)}～${fmtDay(per?.cutoff)}）實際 sales，按BOM折單件合計：${fmtN(d.sales_folded)}（只作參考；餘缺逐SKU判斷）\n${afterCutoffText()}`
-}
-
-// 4 週截至上週日；之後到昨天的銷量只計入當月欄，不計入 3PL sales
-function afterCutoffText() {
-  const per = refData.value?.periods
-  if (!per?.cutoff || !per?.yesterday || per.yesterday <= per.cutoff) return '當月欄與4週截至同一日。'
-  const d = new Date(per.cutoff + 'T00:00:00Z')
-  d.setUTCDate(d.getUTCDate() + 1)
-  const from = d.toISOString().slice(0, 10)
-  return `${fmtDay(from)}～${fmtDay(per.yesterday)} 的銷量未計入（只計入當月欄），所以當月欄可能比4週多。`
+  return `3PL 近28天（${fmtDay(per?.w4_start)}～${fmtDay(per?.cutoff)}）實際 sales，按BOM折單件合計：${fmtN(d.sales_folded)}（只作參考；餘缺逐SKU判斷）`
 }
 
 // ---- 浮窗（銷售SKU明細 / 到期日批次）— Teleport 到 body；滑鼠移入可繼續看，點一下固定 ----
@@ -1378,7 +1368,7 @@ onActivated(_autoLoadFromQuery)
                 <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: cw('dates') + 'px' }">{{ refOpen ? '本批有效期' : '有效期' }}<span class="col-resize-handle" @mousedown="startColResize('dates', $event)"></span></th>
                 <th class="px-2.5 py-2 text-center text-[11px] relative" :style="{ width: colWidths.ws + 'px' }" style="color:#065f46;background:#ecfdf5;">WS<span class="col-resize-handle" @mousedown="startColResize('ws', $event)"></span></th>
                 <template v-if="refOpen">
-                  <th class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.sales + 'px' }" style="color:#1d4ed8;background:#eff6ff;" title="3PL 近4個完整週實際 sales，按BOM折單件合計（只作參考）">3PL<br>單件sales<div class="text-[9px] font-normal opacity-70">折單件</div></th>
+                  <th class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.sales + 'px' }" style="color:#1d4ed8;background:#eff6ff;" title="3PL 近28天（截至昨日）實際 sales，按BOM折單件合計（只作參考）">3PL<br>單件sales<div class="text-[9px] font-normal opacity-70">折單件</div></th>
                   <th class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.incl + 'px' }" style="color:#1d4ed8;background:#eff6ff;" title="家族合計，按BOM折單件（只作參考）">3PL<br>含待入<div class="text-[9px] font-normal opacity-70">折單件</div></th>
                   <th class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.exp + 'px' }" style="color:#1d4ed8;background:#eff6ff;" title="3PL 現有庫存最早到期日（不含本批貨／待入貨）">3PL<br>到期日</th>
                 </template>
@@ -1864,8 +1854,8 @@ onActivated(_autoLoadFromQuery)
             <span class="font-semibold text-gray-700">月sales／缺貨天數</span>
             <span class="ml-1">3個完整月＋當月｜截至 {{ fmtDay(refData.periods.yesterday) }}</span>
           </div>
-          <div v-if="tip.tab === 'tpl'" class="px-3 pb-1 text-amber-700">
-            表格「3PL sales」＝近4個完整週（{{ fmtDay(refData.periods.w4_start) }}～{{ fmtDay(refData.periods.cutoff) }}）；{{ afterCutoffText() }}
+          <div v-if="tip.tab === 'tpl'" class="px-3 pb-1 text-gray-500">
+            表格「3PL sales」＝近28天（{{ fmtDay(refData.periods.w4_start) }}～{{ fmtDay(refData.periods.cutoff) }}），已包含當月欄的日子。
           </div>
           <div class="px-2 pb-1 overflow-x-auto">
             <table v-if="tipSources.length" class="w-full border-collapse">
