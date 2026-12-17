@@ -157,3 +157,42 @@ export function updateLocation(id, { name, barcode }) {
 export function archiveLocation(id) {
   return http.post(`/warehouse/shelf/location/${id}/archive`)
 }
+
+/**
+ * SKU 綁貨架（le.product.bin，SD4 only）—— 后端 le_warehouse/controllers/product_bin.py
+ *
+ * 綁定清單：一行 = 一个 SKU 绑一个货架，新绑的在最上面；q 同时搜 SKU / 条码 和 货架名 / 条码
+ *   GET /api/warehouse/bin-bind/list?q=&page=&page_size=
+ *   200 → { rows: [{ id, sku, name, location: { id, name, full_name, barcode },
+ *                    is_default, source, bound_by, bound_at }], total, page, page_size }
+ */
+export function getBindList({ q, page, pageSize } = {}) {
+  const params = {}
+  if (q) params.q = q
+  if (page) params.page = page
+  if (pageSize) params.page_size = pageSize
+  return http.get('/warehouse/bin-bind/list', { params })
+}
+
+/**
+ * 扫到的码是货架还是 SKU（先当货架找，找不到再当 SKU）
+ *   GET /api/warehouse/bin-bind/scan?code=
+ *   200 → { type: 'location', location, bindings: [{ id, sku, name, is_default, bound_by, bound_at }] }
+ *       | { type: 'product', product: { sku, name, unshelved },
+ *           bindings: [{ id, location, is_default, on_hand, bound_by, bound_at }] }
+ *   404 not_found（带 suggestions：SKU 候选）
+ */
+export function scanForBind(code) {
+  return http.get('/warehouse/bin-bind/scan', { params: { code } })
+}
+
+/** 绑定：已绑过就原样返回 created=false。source: 'wms'（綁定頁）| 'putaway'（上架时提示） */
+export function bindBin({ sku, locationId, source }, idempotencyKey) {
+  return http.post('/warehouse/bin-bind', { sku, location_id: locationId, source },
+    idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined)
+}
+
+/** 解绑（停用，留记录） */
+export function unbindBin(id) {
+  return http.post('/warehouse/bin-bind/unbind', { id })
+}

@@ -63,6 +63,7 @@ function prefetchViews() {
       import('@/views/shelf/Unshelved.vue'),
       import('@/views/shelf/MobilePutaway.vue'),
       import('@/views/shelf/ShelfManage.vue'),
+      import('@/views/shelf/BindList.vue'),
       // 年底盤點系統
       import('@/views/ystk/Overview.vue'),
       import('@/views/ystk/Deliveries.vue'),
@@ -134,6 +135,7 @@ const sidebars = {
     { name: 'shelf-location',  label: '貨架查詢',   icon: '🗄️' },
     { name: 'shelf-unshelved', label: '未上架清單', icon: '📥' },
     { name: 'shelf-putaway',   label: '手機上架',   icon: '📱' },
+    { name: 'shelf-bindings',  label: '綁定清單',   icon: '🔗' },
   ],
   // 區域盤點（年底大盤點）：一張任務單 = 一個員工 + 幾個貨架 + 一個時段
   // 盤點：前四項是盤點系統（le_stocktake），後三項是盤點錄入（區域盤點的任務單 / 進度 / PDA 操作記錄）

@@ -110,6 +110,18 @@ async function submit() {
       qty: qtyNum.value,
     }, idemKey.value)
     showToast(`已完成 ${res.picking}：${props.move.sku} × ${fmtQty(res.qty)} → ${res.dest.name}`, 'success')
+    // 放到没绑这个 SKU 的格子：问要不要绑（SKU 綁貨架）
+    if (res.bindable && !res.bound) {
+      const had = (res.bindings || []).length ? `（已綁：${res.bindings.join('、')}）` : ''
+      if (window.confirm(`${res.sku} 還沒綁 ${res.dest.name}${had}。要綁定嗎？`)) {
+        try {
+          await shelf.bindBin({ sku: res.sku, locationId: res.dest.id, source: 'putaway' })
+          showToast(`綁定成功：${res.sku} → ${res.dest.name}`, 'success')
+        } catch (e) {
+          if (!e.handledByInterceptor) showToast('綁定失敗，請到「綁定清單」再綁', 'error')
+        }
+      }
+    }
     emit('done', res)
   } catch (err) {
     if (err.handledByInterceptor) return

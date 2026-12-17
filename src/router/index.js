@@ -62,6 +62,8 @@ const routes = [
       { path: 'shelf/manage',    name: 'shelf-manage',    component: () => import('@/views/shelf/ShelfManage.vue'), meta: { system: 'shelf' } },
       // 手機上架：员工用手机浏览器 + 相机扫码，逐件把未上架的货登记到货架（Bin Location 建档）
       { path: 'shelf/putaway',   name: 'shelf-putaway',   component: () => import('@/views/shelf/MobilePutaway.vue'), meta: { system: 'shelf' } },
+      // 綁定清單：SKU 綁貨架（SD4 SKU ↔ 貨架 多對多），右上角按鈕開掃碼綁定彈窗
+      { path: 'shelf/bindings',  name: 'shelf-bindings',  component: () => import('@/views/shelf/BindList.vue'), meta: { system: 'shelf' } },
 
       // ===== 年底盤點系統（le_stocktake：場次 / 流程按鈕 / 盤點出貨單 / 流水 / 實盤差額） =====
       { path: 'ystk',            name: 'ystk-overview',   component: () => import('@/views/ystk/Overview.vue'),   meta: { system: 'zonecount' } },
