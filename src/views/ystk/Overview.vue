@@ -144,6 +144,15 @@ function startMerge() {
     '倉庫當天出完貨後才按。')
   if (c) op('start_merge', { confirm: c }, '並軌已開始，後台分段執行中')
 }
+// 不盤點直接並軌：任何場次在校正到實盤數之前都可以這樣結束（試跑一天、或這次決定不盤）
+function startMergeSkipCount() {
+  const c = confirmByName(
+    '【不盤點直接並軌】\n' +
+    '不寫任何盤點差額。按下後盤點出貨單停止出貨，後台把凍結期間的出貨還原回 Odoo（組合裝照樣建 MO），\n' +
+    '驗收 → 未出的單轉回 Odoo → 解凍。Odoo 庫存 = 期初 − 凍結期間出貨。\n' +
+    '已錄入的盤點數不會寫回。倉庫當天出完貨後才按。')
+  if (c) op('start_merge_skip_count', { confirm: c }, '不盤點並軌已開始，後台分段執行中')
+}
 function cont() { op('continue', {}, '已排程繼續') }
 
 const batchPick = ref('')
@@ -237,7 +246,10 @@ function go(name, query = {}) {
           SD4 已凍結，倉庫用 WMS 出庫頁照常掃<b>盤點出貨單</b>出貨。盤點當天開工前按「開始盤點」。
           <div v-if="canManage" class="mt-3">
             <button type="button" class="g-btn g-btn-teal !px-5" :disabled="busy" @click="startCounting">開始盤點（當天不出貨）</button>
+            <button type="button" class="g-btn bg-white border border-red-300 text-red-700 !px-5 ml-2" :disabled="busy"
+                    @click="startMergeSkipCount">不盤點直接並軌</button>
           </div>
+          <div class="mt-2 text-xs text-gray-400">不盤點直接並軌：這次不盤（例如只試跑出貨），出完貨後按它結束場次並解凍，不寫盤點差額。</div>
         </div>
 
         <!-- 盤點中 -->
@@ -263,6 +275,10 @@ function go(name, query = {}) {
           <div>
             ③ 差額確認後按「校正到實盤數」，之後按實盤數賣貨、挑批次，恢復出貨。
             <button v-if="canManage" type="button" class="g-btn g-btn-teal !px-5 ml-2" :disabled="busy || !st.count.rows" @click="rebase">校正到實盤數</button>
+          </div>
+          <div v-if="canManage" class="text-xs text-gray-400">
+            決定這次不用盤點數？
+            <button type="button" class="underline text-red-700 ml-1" :disabled="busy" @click="startMergeSkipCount">不盤點直接並軌</button>
           </div>
         </div>
 
