@@ -563,8 +563,32 @@ function reset({ focus = true } = {}) {
 // KeepAlive：离开出庫页（切到其他菜单）即自动重置，
 // 回来时是干净空白页，不残留上一手没扫完的订单/进度。
 onDeactivated(() => {
+  stopFocusGuard()
   reset({ focus: false })
 })
+
+// 焦点守卫（触屏大屏 2026-12-17）：扫码枪是键盘输入，焦点不在框里就扫不进去。
+// 打印标签的隐藏 iframe 会抢焦点（print 前 iframe.focus()，打完 iframe 删掉后焦点落到 body），
+// 触屏上点表格空白处也会让焦点落到 body；固定延时补焦点赶不上异步打印。
+// 所以在本页期间每 400ms 看一下：焦点不在任何文字输入框里（body / iframe / 按钮 / 「是否列印」开关）
+// 就拉回对应的扫码框。焦点在文字输入框里（员工正在点着打字）时不动，不跟员工抢。
+const TEXT_INPUT_TYPES = ['text', 'search', 'number', 'tel', '']
+let focusGuardTimer = null
+function startFocusGuard() {
+  stopFocusGuard()
+  focusGuardTimer = setInterval(() => {
+    const a = document.activeElement
+    const typing = a && (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT'
+      || (a.tagName === 'INPUT' && TEXT_INPUT_TYPES.includes(a.type)))
+    if (typing) return
+    if (pickingId.value) skuInputEl.value?.focus()
+    else orderInputEl.value?.focus()
+  }, 400)
+}
+function stopFocusGuard() {
+  if (focusGuardTimer) clearInterval(focusGuardTimer)
+  focusGuardTimer = null
+}
 
 // 一入呢一頁就聚焦運單號框,員工切過嚟可以即刻掃,唔使攞滑鼠撳。
 // onMounted = 第一次開;onActivated = KeepAlive 切返轉頭(onDeactivated
@@ -572,6 +596,7 @@ onDeactivated(() => {
 onMounted(focusOrder)
 onActivated(() => {
   focusOrder()
+  startFocusGuard()
   loadMispickStats()   // 第一次开也会触发 onActivated（KeepAlive）
 })
 </script>
