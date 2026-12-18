@@ -70,6 +70,9 @@ const routes = [
       { path: 'ystk/deliveries', name: 'ystk-deliveries', component: () => import('@/views/ystk/Deliveries.vue'), meta: { system: 'zonecount' } },
       { path: 'ystk/moves',      name: 'ystk-moves',      component: () => import('@/views/ystk/Moves.vue'),      meta: { system: 'zonecount' } },
       { path: 'ystk/diff',       name: 'ystk-diff',       component: () => import('@/views/ystk/Diff.vue'),       meta: { system: 'zonecount' } },
+      { path: 'ystk/count',      name: 'ystk-count',      component: () => import('@/views/ystk/CountBoard.vue'), meta: { system: 'zonecount' } },
+      { path: 'ystk/count/skus', name: 'ystk-count-skus', component: () => import('@/views/ystk/CountSkus.vue'),  meta: { system: 'zonecount' } },
+      { path: 'ystk/count/logs', name: 'ystk-count-logs', component: () => import('@/views/ystk/CountLogs.vue'),  meta: { system: 'zonecount' } },
 
       // ===== 區域盤點（年底大盤點：按貨架分任務單，PDA 盤、電腦版分配 / 覆核寫回） =====
       { path: 'zonecount',         name: 'zone-overview', component: () => import('@/views/zonecount/Overview.vue'), meta: { system: 'zonecount' } },

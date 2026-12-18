@@ -49,3 +49,33 @@ export function getMoves(params) {
 export function getDiff(params) {
   return http.get('/warehouse/ystk/diff', { params, timeout: 120000 })
 }
+
+// ------------------------------------------------------------------
+// App 盤點（le_stocktake/controllers/count_app.py）
+// ------------------------------------------------------------------
+
+/** 點數進度 → { session, summary: { done, total, uncounted, flags, diff_skus, expected_units, counted_units, diff_units, unknown, rows }, staff, can_manage } */
+export function getCountBoard(sessionId) {
+  return http.get('/warehouse/ystk/count/board', { params: { session_id: sessionId }, timeout: 60000 })
+}
+
+/** 每個 SKU 一行 → { total, page, page_size, rows: [{ sku, name, expected, counted, diff, status, marks, lines, flag }] }
+ *  filter = review 需覆查 | diff 有差異 | uncounted 未點齊 | done 已完成 | all */
+export function getCountSkus(params) {
+  return http.get('/warehouse/ystk/count/skus', { params, timeout: 120000 })
+}
+
+/** 操作記錄 → { total, page, page_size, rows: [{ at, employee, action, action_label, sku, location, expiry, before, after, note }] } */
+export function getCountLogs(params) {
+  return http.get('/warehouse/ystk/count/logs', { params })
+}
+
+/** 把未點 / 只點了部分的 SKU 一次列入！（on=false 收回還沒處理的）→ { count } */
+export function flagUncounted(on = true) {
+  return http.post('/warehouse/ystk/count/flag_uncounted', { on }, { timeout: 120000 })
+}
+
+/** ！要求覆點 / 已處理 → { flag } */
+export function flagOp(flagId, op, note = '') {
+  return http.post(`/warehouse/ystk/count/flag/${flagId}/${op}`, { note })
+}

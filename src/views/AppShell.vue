@@ -69,6 +69,9 @@ function prefetchViews() {
       import('@/views/ystk/Deliveries.vue'),
       import('@/views/ystk/Moves.vue'),
       import('@/views/ystk/Diff.vue'),
+      import('@/views/ystk/CountBoard.vue'),
+      import('@/views/ystk/CountSkus.vue'),
+      import('@/views/ystk/CountLogs.vue'),
       // 區域盤點
       import('@/views/zonecount/Overview.vue'),
       import('@/views/zonecount/Tasks.vue'),
@@ -138,16 +141,16 @@ const sidebars = {
     { name: 'shelf-bindings',  label: '綁定清單',   icon: '🔗' },
   ],
   // 區域盤點（年底大盤點）：一張任務單 = 一個員工 + 幾個貨架 + 一個時段
-  // 盤點：前四項是盤點系統（le_stocktake），後三項是盤點錄入（區域盤點的任務單 / 進度 / PDA 操作記錄）
-  // 區域盤點的「盤點結果」被「實盤差額」取代，路由保留不掛菜單
+  // 盤點：前四項是盤點系統（le_stocktake），後三項是 App 點數的主管看板（照業務 SD4 盤點程式，2026-12-18）
+  // 區域盤點的任務單 / 錄入進度 / 錄入記錄 不再掛菜單（路由和代碼保留）
   zonecount: [
     { name: 'ystk-overview',   label: '盤點總覽',   icon: '📊' },
     { name: 'ystk-deliveries', label: '盤點出貨單', icon: '📤' },
     { name: 'ystk-moves',      label: '盤點流水',   icon: '🧾' },
     { name: 'ystk-diff',       label: '實盤差額',   icon: '⚖️' },
-    { name: 'zone-tasks',      label: '任務單',     icon: '🗂️' },
-    { name: 'zone-overview',   label: '錄入進度',   icon: '📈' },
-    { name: 'zone-logs',       label: '錄入記錄',   icon: '🕘' },
+    { name: 'ystk-count',      label: '點數進度',   icon: '📈' },
+    { name: 'ystk-count-skus', label: '全部 SKU',   icon: '🗂️' },
+    { name: 'ystk-count-logs', label: '操作記錄',   icon: '🕘' },
   ],
   // 個人中心：不占顶部 tab，从右上角使用者按钮的菜单进入
   me: [

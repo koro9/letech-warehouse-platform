@@ -253,6 +253,31 @@ function go(name, query = {}) {
         </div>
 
         <!-- 盤點中 -->
+        <div v-else-if="s.state === 'counting' && data.count_app" class="mt-3 text-sm text-gray-600 leading-relaxed space-y-3">
+          <div>
+            ① 同事用 App「盤點」掃商品點數：已完成
+            <b class="text-gray-800">{{ data.count_app.done.toLocaleString() }} / {{ data.count_app.total.toLocaleString() }}</b> SKU，
+            未點齊 <b class="text-gray-800">{{ data.count_app.uncounted.toLocaleString() }}</b>，
+            ！待處理 <b :class="data.count_app.flags ? 'text-red-600' : 'text-gray-800'">{{ data.count_app.flags.toLocaleString() }}</b>。
+            <button type="button" class="g-btn bg-white border border-gray-200 text-gray-600 !px-4 !py-1.5 ml-2" @click="go('ystk-count')">看點數進度</button>
+          </div>
+          <div>
+            ② 首輪點完，在「點數進度」把未點的 SKU 列入「！」，同事逐個確認為 0 或覆點；有差異的在「實盤差額」核對。
+            <button type="button" class="g-btn bg-white border border-gray-200 text-gray-600 !px-4 !py-1.5 ml-2" @click="go('ystk-diff')">看實盤差額</button>
+          </div>
+          <div>
+            ③ 「！」和未點的都清完後按「校正到實盤數」，之後按實盤數賣貨、挑批次，恢復出貨。
+            <button v-if="canManage" type="button" class="g-btn g-btn-teal !px-5 ml-2"
+                    :disabled="busy || !st.count.rows || data.count_app.flags > 0 || data.count_app.uncounted > 0" @click="rebase">校正到實盤數</button>
+            <span v-if="data.count_app.flags || data.count_app.uncounted" class="text-xs text-amber-700 ml-2">還有！或未點的 SKU，不能校正</span>
+          </div>
+          <div v-if="canManage" class="text-xs text-gray-400">
+            決定這次不用盤點數？
+            <button type="button" class="underline text-red-700 ml-1" :disabled="busy" @click="startMergeSkipCount">不盤點直接並軌</button>
+          </div>
+        </div>
+
+        <!-- 盤點中（舊：區域盤點錄入；場次指定了區域盤點批次才走這裡） -->
         <div v-else-if="s.state === 'counting'" class="mt-3 text-sm text-gray-600 leading-relaxed space-y-3">
           <div>
             ① 用「任務單」把貨架分給員工，PDA 盤點錄入。盤點批次：
