@@ -155,6 +155,15 @@ function openLocation(id) {
           <div class="font-mono text-xs lg:text-sm text-gray-500 mt-0.5">
             {{ result.product.sku }}<template v-if="result.product.barcode"> · 條碼 {{ result.product.barcode }}</template>
           </div>
+          <div class="text-xs lg:text-sm text-gray-500 mt-1">
+            綁定貨架：
+            <template v-if="result.bindings?.length">
+              <span v-for="(b, i) in result.bindings" :key="b.id" class="font-semibold text-gray-700">
+                {{ i ? ' · ' : '' }}{{ b.location.name }}<span v-if="b.is_default" class="ml-1 text-[11px] font-bold rounded px-1 py-0.5 bg-[#2F6B5F] text-white">預設</span>
+              </span>
+            </template>
+            <span v-else class="text-gray-400">未綁定</span>
+          </div>
         </div>
         <span class="bg-[#EAF4F1] text-[#2F6B5F] text-xs lg:text-sm font-bold rounded-lg px-3 py-1">{{ result.warehouse.code }}</span>
       </div>

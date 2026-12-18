@@ -63,6 +63,15 @@ function prefetchViews() {
       import('@/views/shelf/Unshelved.vue'),
       import('@/views/shelf/MobilePutaway.vue'),
       import('@/views/shelf/ShelfManage.vue'),
+      import('@/views/shelf/BindList.vue'),
+      // 年底盤點系統
+      import('@/views/ystk/Overview.vue'),
+      import('@/views/ystk/Deliveries.vue'),
+      import('@/views/ystk/Moves.vue'),
+      import('@/views/ystk/Diff.vue'),
+      import('@/views/ystk/CountBoard.vue'),
+      import('@/views/ystk/CountSkus.vue'),
+      import('@/views/ystk/CountLogs.vue'),
       // 區域盤點
       import('@/views/zonecount/Overview.vue'),
       import('@/views/zonecount/Tasks.vue'),
@@ -79,9 +88,12 @@ const systems = [
   { key: 'dashboard', label: '📤 出貨作業中心', shortLabel: '📤 出貨', home: { name: 'home' } },
   { key: 'receiving', label: '📦 PO 收貨平台',   shortLabel: '📦 收貨', home: { name: 'receiving-dashboard' } },
   { key: 'query',     label: '🔍 智能查詢',       shortLabel: '🔍 查詢', home: { name: 'query-home' } },
-  { key: 'stocktake', label: '📋 每日盤點',       shortLabel: '📋 盤點', home: { name: 'stocktake' } },
+  // 每日盤點暂时隐藏（2026-12-14 Koro：没人用；路由和页面保留，恢复时把这行解开即可）
+  // { key: 'stocktake', label: '📋 每日盤點',       shortLabel: '📋 盤點', home: { name: 'stocktake' } },
   { key: 'shelf',     label: '🏭 倉庫作業中心',   shortLabel: '🏭 倉庫', home: { name: 'shelf-structure' } },
-  { key: 'zonecount', label: '🧮 區域盤點',       shortLabel: '🧮 區域', home: { name: 'zone-overview' } },
+  // 「盤點」= 年底盤點系統（le_stocktake，Koro 2026-12-16 定）：首頁是盤點系統總覽；
+  // 盤點錄入仍沿用區域盤點的任務單 / PDA，所以那幾頁掛在同一個菜單下面
+  { key: 'zonecount', label: '🧮 盤點',           shortLabel: '🧮 盤點', home: { name: 'ystk-overview' } },
 ]
 
 // 每个系统的侧边栏项 — 跟 demo 顺序对齐
@@ -126,13 +138,19 @@ const sidebars = {
     { name: 'shelf-location',  label: '貨架查詢',   icon: '🗄️' },
     { name: 'shelf-unshelved', label: '未上架清單', icon: '📥' },
     { name: 'shelf-putaway',   label: '手機上架',   icon: '📱' },
+    { name: 'shelf-bindings',  label: '綁定清單',   icon: '🔗' },
   ],
   // 區域盤點（年底大盤點）：一張任務單 = 一個員工 + 幾個貨架 + 一個時段
+  // 盤點：前四項是盤點系統（le_stocktake），後三項是 App 點數的主管看板（照業務 SD4 盤點程式，2026-12-18）
+  // 區域盤點的任務單 / 錄入進度 / 錄入記錄 不再掛菜單（路由和代碼保留）
   zonecount: [
-    { name: 'zone-overview', label: '盤點總覽', icon: '📊' },
-    { name: 'zone-tasks',    label: '任務單',   icon: '🗂️' },
-    { name: 'zone-results',  label: '盤點結果', icon: '📑' },
-    { name: 'zone-logs',     label: '操作記錄', icon: '🕘' },
+    { name: 'ystk-overview',   label: '盤點總覽',   icon: '📊' },
+    { name: 'ystk-deliveries', label: '盤點出貨單', icon: '📤' },
+    { name: 'ystk-moves',      label: '盤點流水',   icon: '🧾' },
+    { name: 'ystk-diff',       label: '實盤差額',   icon: '⚖️' },
+    { name: 'ystk-count',      label: '點數進度',   icon: '📈' },
+    { name: 'ystk-count-skus', label: '全部 SKU',   icon: '🗂️' },
+    { name: 'ystk-count-logs', label: '操作記錄',   icon: '🕘' },
   ],
   // 個人中心：不占顶部 tab，从右上角使用者按钮的菜单进入
   me: [
@@ -153,7 +171,7 @@ const sectionTitle = computed(() => {
   if (currentSystem.value === 'query') return '查詢工具'
   if (currentSystem.value === 'stocktake') return '每日盤點'
   if (currentSystem.value === 'shelf') return '倉庫作業'
-  if (currentSystem.value === 'zonecount') return '區域盤點'
+  if (currentSystem.value === 'zonecount') return '盤點'
   if (currentSystem.value === 'me') return '個人中心'
   return 'MENU'
 })

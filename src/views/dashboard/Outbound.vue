@@ -56,6 +56,52 @@ const skuInputEl = ref(null)
 // value = 'loading' | { product, master_data } | undefined (未预热)
 const labelCache = new Map()
 
+// 錯誤執貨（2026-12-08 仓库要求）：这张单扫到不在单上的条码 / 多扫 → 记下来，
+// 有记录才显示「錯誤執貨」按钮。按一下后端记一笔，清空去扫下一张（这张单不出库）。
+// 每项 { code, type: 'barcode' | 'qty' }
+const scanErrors = ref([])
+const mispicking = ref(false)
+const mispickStats = ref(null)   // { today, avg_per_day, rate, days } —— 页面顶部小字
+
+async function loadMispickStats() {
+  try {
+    mispickStats.value = await outbound.getMispickStats(30)
+  } catch {
+    // 统计拿不到不影响出库，静默
+  }
+}
+
+// 拿少货（例：要 3 件只拿了 1 件）也算錯誤執貨（仓库 2026-12-08 补充）：
+// 已经扫了至少一件、但还没扫满 → 也显示按钮，原因记「數量不符」
+const isShort = computed(() => totalScanned.value > 0 && totalScanned.value < totalRequired.value)
+const canMispick = computed(() => !!pickingId.value && (scanErrors.value.length > 0 || isShort.value))
+
+async function markMispick() {
+  if (!canMispick.value || mispicking.value) return
+  const types = new Set(scanErrors.value.map((e) => e.type))
+  if (isShort.value) types.add('qty')
+  const reason = types.size > 1 ? 'both' : [...types][0]
+  mispicking.value = true
+  try {
+    await outbound.recordMispick(pickingId.value, {
+      reason,
+      wrongCodes: scanErrors.value.map((e) => e.code),
+      lines: items.value.map((it) => ({ sku: it.sku, scanned: it.scanned, required: it.required })),
+      trackingId: orderNumber.value,
+      subOrderNumber: subOrderNumber.value,
+    })
+    showToast('已記錄錯誤執貨，請掃下一張', 'warning')
+    reset()
+    loadMispickStats()
+  } catch (err) {
+    if (!err.handledByInterceptor) {
+      showToast(err.response?.data?.error || '記錄失敗，請再按一次', 'error')
+    }
+  } finally {
+    mispicking.value = false
+  }
+}
+
 const totalRequired = computed(() => items.value.reduce((s, i) => s + i.required, 0))
 const totalScanned  = computed(() => items.value.reduce((s, i) => s + i.scanned,  0))
 
@@ -86,6 +132,9 @@ async function loadOrder() {
       required: it.required_qty,
       systemExpiry: it.system_expiry || '',   // 系统预留批次有效期
       scanned: 0,
+      // 触屏 −／＋／全數 要先扫到这一行一件才解锁（确认拿对货，AsaYau 2026-12-14 规格）
+      unlocked: false,
+      printed: 0,   // 这一行实际送去打印机的张数（「已印 N」）
       isBom: it.is_bom || false,
       components: (it.components || []).map((c) => ({
         sku: c.sku,
@@ -104,13 +153,18 @@ async function loadOrder() {
       })),
     }))
     scanCache.clear()   // 换单 → 上一单的解析结果作废
+    scanErrors.value = []
     focusSku()
   } catch (err) {
     if (!err.handledByInterceptor) {
-      showToast(err.response?.data?.error || '訂單不存在或不可出庫', 'error')
+      showToast(`${code}：${err.response?.data?.error || '訂單不存在或不可出庫'}`, 'error')
     }
     items.value = []
     pickingId.value = null
+    // 扫错 / 已出库 → 清空运单号框并聚焦，员工直接扫下一张（仓库 2026-12-08 要求）。
+    // 不清的话下一枪会接在旧号码后面。
+    orderInput.value = ''
+    focusOrder()
   } finally {
     loading.value = false
   }
@@ -235,6 +289,7 @@ async function scanSku() {
   const item = hit && hit.item
   const comp = hit && hit.comp
   if (!item) {
+    scanErrors.value.push({ code, type: 'barcode' })
     showToast(`❌ 此訂單無 ${code}`, 'error')
     skuInput.value = ''
     skuInputEl.value?.focus()
@@ -245,10 +300,12 @@ async function scanSku() {
     showToast(`附加條碼 ${code} → ${comp ? comp.sku : item.sku}`, 'success')
   }
   if (item.scanned >= item.required) {
-    showToast(`⚠️ ${item.sku} 已掃滿`, 'warning')
+    scanErrors.value.push({ code, type: 'qty' })
+    showToast(`⚠️ ${item.sku} 已經齊數`, 'warning')
     skuInput.value = ''
     return
   }
+  item.unlocked = true   // 扫到这一行（母件或子件）→ 解锁触屏按钮
 
   // 纯前端累加 — 不调 API，反应即时
   if (comp) {
@@ -269,21 +326,83 @@ async function scanSku() {
   // 背景预热标签数据（不打印，不阻塞）— 员工后续点 [🖨️] 时 cache 命中
   preloadLabel(item)
 
-  // toggle 开启 → 自动列印（iframe 方案不受 popup 拦截，可异步触发）
-  if (printAfterScan.value) {
-    await autoPrintLabelForItem(item)
-  }
+  // toggle 开启 → 扫一件印一张（背景排队，不挡下一枪）
+  if (printAfterScan.value) queuePrint(item, 1)
   focusSku()   // 打印后焦点会被抢走 → 拉回扫码框，方便连续扫
 
-  // 扫满整单 → 自动 validate（force=false 严格扫满）
+  await validateIfComplete()
+}
+
+// 扫满整单 → 自动 validate（force=false 严格扫满）。扫码、＋、全數补齐都走这里（Koro 2026-12-14 定：都自动出库）
+async function validateIfComplete() {
   if (totalScanned.value === totalRequired.value && totalRequired.value > 0) {
     await doValidate(false)
   }
 }
 
-/** 自动列印 — toggle 开启时 scanSku 调
- *  iframe 不受 popup blocker 限制，可以 await 后再 print。
- *  跟手动按钮 printLabelForItem 共用 cache，避免重复请求。
+// ============================================================
+// 触屏改数量 — −／＋／全數（Kiosk 触屏出库规格，AsaYau 2026-12-14）
+//   先扫一件解锁；数量 0 ~ 订单数；开「是否列印」时每加 1 件印 1 张，减不印。
+// ============================================================
+function qtyPlus(item) {
+  if (!item.unlocked || validating.value) return
+  if (item.scanned >= item.required) {
+    showToast(`⚠️ ${item.sku} 已經齊數`, 'warning')
+    return
+  }
+  addQty(item, 1)
+}
+
+function qtyMinus(item) {
+  if (!item.unlocked || validating.value || item.scanned <= 0) return
+  item.scanned -= 1   // 减不印、也不提示撕标签（规格已定）
+  focusSku()
+}
+
+function qtyFill(item) {
+  if (!item.unlocked || validating.value) return
+  const add = item.required - item.scanned
+  if (add <= 0) {
+    showToast(`⚠️ ${item.sku} 已經齊數`, 'warning')
+    return
+  }
+  addQty(item, add)
+}
+
+async function addQty(item, n) {
+  item.scanned += n
+  // 按钮加的是整件母件 → BOM 半套子件零头清掉（同扫母件）
+  if (item.isBom) item.components.forEach((c) => { c.scanned = 0 })
+  preloadLabel(item)
+  if (printAfterScan.value) queuePrint(item, n)
+  focusSku()
+  await validateIfComplete()
+}
+
+// 打印队列：背景跑，不挡员工继续扫下一行。
+// 加 n 件 = 一个打印任务里放 n 份（n 页）。不能连发 n 次 print()：
+// 大屏 Chrome 静默打印时，上一个任务还没交给打印机就来下一个会被丢掉，
+// 现场「全數」5 件只出了 1 张就是这个原因（2026-12-16）。
+// 每个任务之后再隔一下，避免逐件扫印时两次 print() 挨得太近。
+const PRINT_GAP_MS = 1500
+let printChain = Promise.resolve()
+function queuePrint(item, n) {
+  if (!labelCandidates(item).length || n <= 0) return
+  printChain = printChain.then(async () => {
+    const labels = await resolveItemLabels(item)
+    // 用戶 spec 2026-06-18: 出库只打 Label Master 标签,不打条码标签。冇 master → 唔打 + tips。
+    if (!labels.length) {
+      showToast(`${item.sku} 冇 Label Master 標籤資料,未列印`, 'warning')
+      return
+    }
+    await printLabels(labels, n)
+    item.printed += n
+    await new Promise((r) => setTimeout(r, PRINT_GAP_MS))
+  }).catch((e) => console.error('列印失敗', e))
+}
+
+/**
+ * Label Master 查找（自动列印 / 手动 🖨 共用 cache，避免重复请求）
  */
 // ── Label Master 候选条码 ──────────────────────────────────────
 // 重包装母件(如 ASA-114423A / FRIT-113427B)自己常无 master，真 master 在
@@ -334,18 +453,6 @@ async function resolveItemLabels(item) {
   return []
 }
 
-async function autoPrintLabelForItem(item) {
-  if (!labelCandidates(item).length) return  // 商品没条码就别打了
-  const labels = await resolveItemLabels(item)
-  // 用戶 spec 2026-06-18: 出库只打 Label Master 标签,不打条码标签。
-  //   冇 master 資料 → 咩都唔打 + 右上角 tips。
-  if (labels.length) {
-    printLabels(labels, 1)
-  } else {
-    showToast(`${item.sku} 冇 Label Master 標籤資料,未列印`, 'warning')
-  }
-}
-
 // ============================================================
 // 列印 — A 方案：手动按钮触发（跟旧系统一致）
 // ============================================================
@@ -364,19 +471,13 @@ function preloadLabel(item) {
   }
 }
 
-/** 员工手动点 [🖨️] 按钮 — 打印走 iframe(不受 popup 拦截)，可 await */
-async function printLabelForItem(item) {
+/** 员工手动点 [🖨️] 按钮 — 补印 1 张，不动出库数量；不管「是否列印」开关 */
+function printLabelForItem(item) {
   if (!labelCandidates(item).length) {
     showToast(`此商品無條碼`, 'warning')
     return
   }
-  const labels = await resolveItemLabels(item)
-  // 用戶 spec 2026-06-18: 只打 Label Master 标签,不打条码标签。冇 master → tips。
-  if (labels.length) {
-    printLabels(labels, 1)
-  } else {
-    showToast(`${item.sku} 冇 Label Master 標籤資料,未列印`, 'warning')
-  }
+  queuePrint(item, 1)
   focusSku()   // 手动打印后也把焦点拉回扫码框
 }
 
@@ -454,6 +555,7 @@ function reset({ focus = true } = {}) {
   orderNumber.value = ''
   subOrderNumber.value = ''
   pickingId.value = null
+  scanErrors.value = []
   labelCache.clear()
   if (focus) focusOrder()
 }
@@ -461,14 +563,42 @@ function reset({ focus = true } = {}) {
 // KeepAlive：离开出庫页（切到其他菜单）即自动重置，
 // 回来时是干净空白页，不残留上一手没扫完的订单/进度。
 onDeactivated(() => {
+  stopFocusGuard()
   reset({ focus: false })
 })
+
+// 焦点守卫（触屏大屏 2026-12-17）：扫码枪是键盘输入，焦点不在框里就扫不进去。
+// 打印标签的隐藏 iframe 会抢焦点（print 前 iframe.focus()，打完 iframe 删掉后焦点落到 body），
+// 触屏上点表格空白处也会让焦点落到 body；固定延时补焦点赶不上异步打印。
+// 所以在本页期间每 400ms 看一下：焦点不在任何文字输入框里（body / iframe / 按钮 / 「是否列印」开关）
+// 就拉回对应的扫码框。焦点在文字输入框里（员工正在点着打字）时不动，不跟员工抢。
+const TEXT_INPUT_TYPES = ['text', 'search', 'number', 'tel', '']
+let focusGuardTimer = null
+function startFocusGuard() {
+  stopFocusGuard()
+  focusGuardTimer = setInterval(() => {
+    const a = document.activeElement
+    const typing = a && (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT'
+      || (a.tagName === 'INPUT' && TEXT_INPUT_TYPES.includes(a.type)))
+    if (typing) return
+    if (pickingId.value) skuInputEl.value?.focus()
+    else orderInputEl.value?.focus()
+  }, 400)
+}
+function stopFocusGuard() {
+  if (focusGuardTimer) clearInterval(focusGuardTimer)
+  focusGuardTimer = null
+}
 
 // 一入呢一頁就聚焦運單號框,員工切過嚟可以即刻掃,唔使攞滑鼠撳。
 // onMounted = 第一次開;onActivated = KeepAlive 切返轉頭(onDeactivated
 // 已經清空咗,所以返到嚟一定係空白頁,聚焦運單號框啱晒)。
 onMounted(focusOrder)
-onActivated(focusOrder)
+onActivated(() => {
+  focusOrder()
+  startFocusGuard()
+  loadMispickStats()   // 第一次开也会触发 onActivated（KeepAlive）
+})
 </script>
 
 <template>
@@ -512,6 +642,16 @@ onActivated(focusOrder)
           <span class="text-sm text-gray-500">是否列印</span>
         </div>
         <RefreshButton v-if="pickingId" :on-refresh="refreshNow" />
+        <!-- 錯誤執貨：这张单扫过错条码 / 多扫 / 拿少了（扫了但没扫满）才出现，按一下记录并清空去扫下一张 -->
+        <button
+          v-if="canMispick"
+          class="g-btn g-btn-pink"
+          :disabled="mispicking"
+          title="拿錯貨：記錄一筆錯誤執貨，此單不出庫，清空後掃下一張"
+          @click="markMispick"
+        >
+          {{ mispicking ? '記錄中…' : '錯誤執貨' }}
+        </button>
         <button class="g-btn g-btn-teal" @click="reset()">重置</button>
         <button
           class="g-btn g-btn-blue"
@@ -532,6 +672,19 @@ onActivated(focusOrder)
           {{ validating ? '處理中…' : '強制出庫' }}
         </button>
       </div>
+    </div>
+
+    <!-- 錯誤執貨統計（近 30 日，平均只算有出貨的日子） -->
+    <div v-if="mispickStats" class="text-xs text-gray-500 mb-3 flex items-center gap-3 flex-wrap">
+      <span>今日錯誤執貨：<span class="font-semibold" :class="mispickStats.today ? 'text-red-600' : 'text-gray-700'">{{ mispickStats.today }}</span> 單</span>
+      <span class="text-gray-300">·</span>
+      <span :title="`近 ${mispickStats.days} 日共 ${mispickStats.total} 單，按 ${mispickStats.active_days} 個有出貨的日子平均`">
+        近 {{ mispickStats.days }} 日平均：<span class="font-semibold text-gray-700">{{ mispickStats.avg_per_day }}</span> 單/日
+      </span>
+      <span class="text-gray-300">·</span>
+      <span :title="`錯誤執貨 ÷（WMS 出庫單 ${mispickStats.outbound_orders} + 錯誤執貨）`">
+        拿錯率：<span class="font-semibold text-gray-700">{{ (mispickStats.rate * 100).toFixed(2) }}%</span>
+      </span>
     </div>
 
     <!-- 当前订单元信息（小行字，方便员工核对） -->
@@ -563,7 +716,8 @@ onActivated(focusOrder)
             </td>
           </tr>
           <template v-for="it in items" :key="it.sku">
-            <tr>
+            <!-- 行高 ≥ 76px 方便手指点；齐数整行转浅绿 -->
+            <tr class="h-[76px]" :class="it.scanned >= it.required ? 'bg-green-50' : ''">
               <td class="font-mono font-semibold">{{ it.sku }}</td>
               <td>{{ it.name }}</td>
               <td class="hidden lg:table-cell font-mono text-base font-semibold text-gray-700">{{ it.barcode }}</td>
@@ -574,17 +728,60 @@ onActivated(focusOrder)
                 {{ it.systemExpiry || '—' }}
               </td>
               <td class="text-center font-semibold">{{ it.required }}</td>
-              <td class="text-center font-bold" :class="it.scanned >= it.required ? 'text-green-600' : 'text-amber-600'">
-                {{ it.scanned }}
+              <!-- 出库数量：− / 数量 / ＋ / 全數（触屏，先扫一件解锁）。
+                   mousedown.prevent：按按钮不抢走扫码框焦点，扫码枪照常能打进去 -->
+              <td class="text-center">
+                <div class="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    class="w-14 h-14 rounded-lg border text-2xl font-bold select-none transition-colors"
+                    :class="it.unlocked && it.scanned > 0 && !validating
+                      ? 'bg-white border-gray-300 text-gray-700 active:bg-gray-100'
+                      : 'bg-gray-100 border-gray-200 text-gray-300 cursor-not-allowed'"
+                    :disabled="!it.unlocked || it.scanned <= 0 || validating"
+                    @mousedown.prevent
+                    @click="qtyMinus(it)"
+                  >−</button>
+                  <div class="w-16 text-center leading-tight">
+                    <div class="text-lg font-bold" :class="it.scanned >= it.required ? 'text-green-600' : 'text-amber-600'">
+                      {{ it.scanned }}<span class="text-gray-300 mx-0.5">/</span><span class="text-gray-500">{{ it.required }}</span>
+                    </div>
+                    <div v-if="!it.unlocked" class="text-[11px] text-gray-400 whitespace-nowrap">先掃一件解鎖</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="w-14 h-14 rounded-lg border text-2xl font-bold select-none transition-colors"
+                    :class="it.unlocked && !validating
+                      ? 'bg-white border-gray-300 text-gray-700 active:bg-gray-100'
+                      : 'bg-gray-100 border-gray-200 text-gray-300 cursor-not-allowed'"
+                    :disabled="!it.unlocked || validating"
+                    @mousedown.prevent
+                    @click="qtyPlus(it)"
+                  >＋</button>
+                  <button
+                    type="button"
+                    class="h-14 px-4 rounded-lg text-base font-semibold select-none whitespace-nowrap transition-colors"
+                    :class="it.scanned >= it.required
+                      ? 'bg-gray-200 text-gray-500 cursor-default'
+                      : it.unlocked && !validating
+                        ? 'bg-green-600 text-white active:bg-green-700'
+                        : 'bg-gray-100 text-gray-300 cursor-not-allowed'"
+                    :disabled="!it.unlocked || it.scanned >= it.required || validating"
+                    @mousedown.prevent
+                    @click="qtyFill(it)"
+                  >{{ it.scanned >= it.required ? '✓ 已齊' : '全數' }}</button>
+                </div>
               </td>
               <td class="text-center">
                 <button
                   class="g-btn g-btn-teal"
-                  style="padding:4px 12px;font-size:12px;"
+                  style="padding:10px 16px;font-size:16px;"
                   :disabled="it.scanned === 0"
-                  :title="it.scanned === 0 ? '請先掃描此商品' : '列印標籤'"
+                  :title="it.scanned === 0 ? '請先掃描此商品' : '補印 1 張標籤'"
+                  @mousedown.prevent
                   @click="printLabelForItem(it)"
                 >🖨️</button>
+                <div class="text-[11px] text-gray-400 mt-1">已印 {{ it.printed }}</div>
               </td>
             </tr>
             <!-- BOM 子件：仓库未组装时拣货员可改扫子件（凑套）。

@@ -3,6 +3,7 @@ import { ref, onMounted, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useGlobalLoading } from '@/composables/useGlobalLoading'
+import TouchKeypad from '@/components/TouchKeypad.vue'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -12,6 +13,20 @@ const barcode = ref('')
 const error = ref('')
 const loading = ref(false)
 const inputEl = ref(null)
+// 构建时注入（vite.config.js define），生产 = 构建时间，本地开发 = dev
+const appVersion = __APP_VERSION__
+
+// 触屏大屏（类似点餐机）没有实体键盘，Windows 桌面模式也不会自动弹软键盘 →
+// 有触屏就默认显示屏幕数字键盘；没触屏可手动点「屏幕鍵盤」打开
+const isTouch = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0
+const showKeypad = ref(isTouch)
+
+// 胸牌编号固定 WMS + 4 位数字（后端 hr_employee.py），按满 4 位自动登入
+const BADGE_RE = /^WMS\d{4}$/i
+function onKeypadInput(v) {
+  barcode.value = v
+  if (BADGE_RE.test(v)) onSubmit()
+}
 
 onMounted(async () => {
   await nextTick()
@@ -80,11 +95,29 @@ async function onOdooLogin() {
           maxlength="7"
           :disabled="loading"
         />
-        <button type="submit" class="g-btn g-btn-teal w-full py-3 text-base" :disabled="loading">
+        <TouchKeypad
+          v-if="showKeypad"
+          :model-value="barcode"
+          prefix="WMS"
+          :maxlength="7"
+          :disabled="loading"
+          @update:model-value="onKeypadInput"
+          @enter="onSubmit"
+        >
+          <template #enter>{{ loading ? '登入中…' : '登 入' }}</template>
+        </TouchKeypad>
+        <button v-else type="submit" class="g-btn g-btn-teal w-full py-3 text-base" :disabled="loading">
           <span v-if="loading">登入中…</span>
           <span v-else>登 入</span>
         </button>
         <p v-if="error" class="text-sm text-red-500 text-center">{{ error }}</p>
+        <button
+          type="button"
+          class="w-full text-xs text-gray-400 hover:text-gray-600"
+          @click="showKeypad = !showKeypad; inputEl?.focus()"
+        >
+          {{ showKeypad ? '收起屏幕鍵盤' : '⌨ 屏幕鍵盤（觸屏用）' }}
+        </button>
       </form>
 
       <!-- 分隔 -->
@@ -107,7 +140,7 @@ async function onOdooLogin() {
       </p>
 
       <p class="text-center text-xs text-gray-400 mt-6">
-        v{{ '0.1.0' }} · 不知道編號？聯絡主管
+        版本 {{ appVersion }} · 不知道編號？聯絡主管
       </p>
     </div>
   </div>

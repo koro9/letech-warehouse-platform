@@ -153,6 +153,13 @@ onActivated(focusInput)
         <div class="min-w-0">
           <div class="text-base lg:text-lg font-bold text-gray-800">{{ result.location.full_name }}</div>
           <div v-if="result.location.barcode" class="font-mono text-xs lg:text-sm text-gray-500 mt-0.5">條碼 {{ result.location.barcode }}</div>
+          <div class="text-xs lg:text-sm text-gray-500 mt-1">
+            綁定 SKU：
+            <template v-if="result.bindings?.length">
+              <span v-for="(b, i) in result.bindings" :key="b.id" class="font-mono text-gray-700">{{ i ? ' · ' : '' }}{{ b.sku }}</span>
+            </template>
+            <span v-else class="text-gray-400">未綁定</span>
+          </div>
         </div>
         <span v-if="result.warehouse" class="bg-[#EAF4F1] text-[#2F6B5F] text-xs lg:text-sm font-bold rounded-lg px-3 py-1">{{ result.warehouse.code }}</span>
       </div>

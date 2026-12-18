@@ -784,9 +784,10 @@ export const BARCODE_LABEL_META = {
  *   page 3: food_label   ← 第 2 份开始
  *   page 4: jelly_warning
  */
+// 返回 Promise：print() 调用返回后 resolve —— 调用方要逐张排队时（出库「全數」）可以 await
 export function printLabels(labels, count = 1) {
-  if (!labels || !labels.length) return
-  _printBatch({
+  if (!labels || !labels.length) return Promise.resolve()
+  return _printBatch({
     width:  LABEL_W,
     height: LABEL_H,
     count,
@@ -846,7 +847,10 @@ function _printBatch({ width, height, count, renderOne }) {
       if (result.postRender) postRenders.push(result.postRender)
     }
   }
-  if (!pages.length) return
+  if (!pages.length) return Promise.resolve()
+
+  let done
+  const finished = new Promise((r) => { done = r })
 
   const iframe = document.createElement('iframe')
   iframe.style.cssText = 'position:fixed; right:0; bottom:0; width:0; height:0; border:0; opacity:0;'
@@ -903,6 +907,8 @@ function _printBatch({ width, height, count, renderOne }) {
         } catch (e) {
           console.error('Print failed:', e)
         }
+        // print() 返回 = 这张已交给浏览器打印队列（静默打印时立刻返回，有对话框时等员工点完）
+        done()
         setTimeout(() => {
           if (iframe.parentNode) iframe.parentNode.removeChild(iframe)
         }, 1000)
@@ -915,6 +921,7 @@ function _printBatch({ width, height, count, renderOne }) {
   } else {
     iframe.onload = triggerPrint
   }
+  return finished
 }
 
 // ============================================================

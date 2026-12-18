@@ -62,6 +62,17 @@ const routes = [
       { path: 'shelf/manage',    name: 'shelf-manage',    component: () => import('@/views/shelf/ShelfManage.vue'), meta: { system: 'shelf' } },
       // 手機上架：员工用手机浏览器 + 相机扫码，逐件把未上架的货登记到货架（Bin Location 建档）
       { path: 'shelf/putaway',   name: 'shelf-putaway',   component: () => import('@/views/shelf/MobilePutaway.vue'), meta: { system: 'shelf' } },
+      // 綁定清單：SKU 綁貨架（SD4 SKU ↔ 貨架 多對多），右上角按鈕開掃碼綁定彈窗
+      { path: 'shelf/bindings',  name: 'shelf-bindings',  component: () => import('@/views/shelf/BindList.vue'), meta: { system: 'shelf' } },
+
+      // ===== 年底盤點系統（le_stocktake：場次 / 流程按鈕 / 盤點出貨單 / 流水 / 實盤差額） =====
+      { path: 'ystk',            name: 'ystk-overview',   component: () => import('@/views/ystk/Overview.vue'),   meta: { system: 'zonecount' } },
+      { path: 'ystk/deliveries', name: 'ystk-deliveries', component: () => import('@/views/ystk/Deliveries.vue'), meta: { system: 'zonecount' } },
+      { path: 'ystk/moves',      name: 'ystk-moves',      component: () => import('@/views/ystk/Moves.vue'),      meta: { system: 'zonecount' } },
+      { path: 'ystk/diff',       name: 'ystk-diff',       component: () => import('@/views/ystk/Diff.vue'),       meta: { system: 'zonecount' } },
+      { path: 'ystk/count',      name: 'ystk-count',      component: () => import('@/views/ystk/CountBoard.vue'), meta: { system: 'zonecount' } },
+      { path: 'ystk/count/skus', name: 'ystk-count-skus', component: () => import('@/views/ystk/CountSkus.vue'),  meta: { system: 'zonecount' } },
+      { path: 'ystk/count/logs', name: 'ystk-count-logs', component: () => import('@/views/ystk/CountLogs.vue'),  meta: { system: 'zonecount' } },
 
       // ===== 區域盤點（年底大盤點：按貨架分任務單，PDA 盤、電腦版分配 / 覆核寫回） =====
       { path: 'zonecount',         name: 'zone-overview', component: () => import('@/views/zonecount/Overview.vue'), meta: { system: 'zonecount' } },

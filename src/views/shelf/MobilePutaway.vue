@@ -52,6 +52,8 @@ const scanInput = ref(null)
 const scannerOpen = ref(false)
 
 const session = ref([])          // 本次已上架（只在本页，最新在前）
+const bindAsk = ref(null)        // 刚上架到一个没绑这个 SKU 的格子：问要不要绑 { sku, bin: {id,name}, bindings: [] }
+const binding = ref(false)
 
 const step = computed(() => (!bin.value ? 'bin' : !product.value ? 'item' : 'form'))
 
@@ -301,6 +303,9 @@ async function submit() {
       expiry: needExpiry.value ? expiry.value : '', picking: res.picking,
     })
     showToast(`已上架 ${res.sku} × ${fmtQty(res.qty)} → ${res.dest.name}`, 'success')
+    bindAsk.value = res.bindable && !res.bound
+      ? { sku: res.sku, bin: res.dest, bindings: res.bindings || [] }
+      : null
     try { navigator.vibrate && navigator.vibrate(60) } catch { /* noop */ }
     resetProduct()
     refreshBin()
@@ -323,6 +328,24 @@ async function submit() {
     if (data.error !== 'busy') idemKey = ''
   } finally {
     submitting.value = false
+  }
+}
+
+// 上架到没绑过的格子：员工点「綁定」才绑（Koro 12-17：提示，不自动绑）
+async function answerBind(yes) {
+  const ask = bindAsk.value
+  if (!ask) return
+  if (!yes) { bindAsk.value = null; focusScan(); return }
+  binding.value = true
+  try {
+    await shelf.bindBin({ sku: ask.sku, locationId: ask.bin.id, source: 'putaway' })
+    showToast(`綁定成功：${ask.sku} → ${ask.bin.name}`, 'success')
+    bindAsk.value = null
+  } catch (err) {
+    if (!err.handledByInterceptor) showToast('綁定失敗，請重試', 'error')
+  } finally {
+    binding.value = false
+    focusScan()
   }
 }
 
@@ -370,6 +393,18 @@ onMounted(async () => {
         {{ binLoading || productLoading ? '…' : '確定' }}
       </button>
     </form>
+
+    <!-- 上架到没绑这个 SKU 的格子：问要不要绑 -->
+    <div v-if="bindAsk" class="g-card !p-4 mb-3 border border-amber-200 bg-amber-50">
+      <div class="text-sm text-amber-900">
+        <b class="font-mono">{{ bindAsk.sku }}</b> 還沒綁 <b>{{ bindAsk.bin.name }}</b>
+        <span v-if="bindAsk.bindings.length">（已綁：{{ bindAsk.bindings.join('、') }}）</span>。要綁定嗎？
+      </div>
+      <div class="flex gap-2 mt-3">
+        <button type="button" class="g-btn g-btn-teal flex-1 !py-2.5" :disabled="binding" @click="answerBind(true)">{{ binding ? '…' : '綁定' }}</button>
+        <button type="button" class="g-btn bg-white border border-gray-200 text-gray-600 flex-1 !py-2.5" :disabled="binding" @click="answerBind(false)">不用</button>
+      </div>
+    </div>
 
     <p v-if="error && step !== 'form'" class="text-sm text-red-600 mb-3 px-1">{{ error }}</p>
 

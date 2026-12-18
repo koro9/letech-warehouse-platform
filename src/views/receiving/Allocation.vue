@@ -60,6 +60,189 @@ const anyFilterActive = computed(() =>
 const loading = ref(false)
 const saving = ref(false)
 
+// ============================================================
+// 分貨參考（業務 2026-11-24 Janet《日韓收貨分配 v5》）
+//   · 預設原畫面；按「分貨參考：展開」才顯示新增參考欄，再按「收起」切回（分完也一樣）
+//   · 切換只顯示/隱藏參考欄，不改 PO 狀態、分配數量、Remarks
+//   · 「剔除無3PL售賣SKU」是獨立開關，預設不勾、展開時不自動勾；勾上才隱藏所有來源都不走 3PL 的行
+//   · 參考數據只在展開或勾剔除時才向後端拉（不影響原畫面速度）
+// ============================================================
+const refOpen = ref(false)
+const excludeNo3pl = ref(false)
+const refData = ref(null)
+const refLoading = ref(false)
+
+async function loadRef() {
+  if (!currentPO.value || refLoading.value) return
+  refLoading.value = true
+  try {
+    refData.value = await poApi.getAllocationReference(currentPO.value)
+  } catch (err) {
+    if (!err.handledByInterceptor) {
+      showToast(err.response?.data?.error || '分貨參考載入失敗', 'error')
+    }
+  } finally {
+    refLoading.value = false
+  }
+}
+
+function toggleRef() {
+  refOpen.value = !refOpen.value
+  if (refOpen.value && !refData.value) loadRef()
+}
+
+watch(excludeNo3pl, (v) => { if (v && !refData.value) loadRef() })
+
+function resetRef() {
+  refOpen.value = false
+  excludeNo3pl.value = false
+  refData.value = null
+  hideTip()
+}
+
+function refOf(row) {
+  return refData.value?.rows?.[String(row.product_id)] || null
+}
+
+// 本次分配（同 SKU 多行先合計）：base = 基礎款自己分去 3PL 的件數；combos = 各組合裝分去 3PL 的組數；
+// sd4 = 各行算出的 SD4（已扣組合裝件數）
+const allocByProduct = computed(() => {
+  const out = {}
+  for (const r of rows) {
+    const k = String(r.product_id)
+    const d = out[k] || (out[k] = { base: 0, combos: {}, sd4: 0 })
+    d.base += parseInt(r.tpl) || 0
+    for (const c of (r.combos || [])) {
+      d.combos[c.sku] = (d.combos[c.sku] || 0) + (parseInt(c.tpl) || 0)
+    }
+    d.sd4 += calcSD4(r)
+  }
+  return out
+})
+
+function fmtN(v) {
+  if (v == null) return '-'
+  const n = Math.round(v * 10) / 10
+  return Number.isInteger(n) ? String(n) : n.toFixed(1)
+}
+function fmtDay(s) { return s ? s.replaceAll('-', '/') : '-' }
+function fmtRate(r) {
+  const v = Math.round(r * 10) / 10
+  return `${v > 0 ? '+' : ''}${Number.isInteger(v) ? v : v.toFixed(1)}%`
+}
+function gapLabel(gap, unit) {
+  const n = fmtN(Math.abs(gap))
+  return gap < 0 ? `差${n}${unit}` : `多${n}${unit}`
+}
+
+// 一個銷售SKU的餘缺（原單位）：餘缺量 = 含待入 + 本次分配 − 需求；本 PO 已完成 TR 送到的先從本次分配扣掉（已在可用庫存）
+function evalSource(stock, alloc, demand, mode, unit) {
+  const proj = (stock?.total || 0) + Math.max((alloc || 0) - (stock?.self_done || 0), 0)
+  if (mode === 'review' || demand == null) return { status: 'review', proj, unit }
+  if (!demand) return { status: 'zero', proj, unit }
+  const gap = proj - demand
+  return { status: gap < 0 ? 'short' : 'ok', proj, gap, rate: gap / demand * 100, demand, unit }
+}
+
+function tplSourceAlloc(row, src) {
+  const a = allocByProduct.value[String(row.product_id)]
+  if (!a) return 0
+  return src.is_base ? a.base : (a.combos[src.sku] || 0)
+}
+
+function comboSrc(row, c) {
+  return (refOf(row)?.tpl?.sources || []).find(s => !s.is_base && s.sku === c.sku) || null
+}
+
+function tplSourceEval(row, src) {
+  return evalSource(src.stock, tplSourceAlloc(row, src), src.demand, src.mode, src.unit)
+}
+
+// 3PL 主表：逐銷售SKU判斷，任一不足即標紅，單品多貨不能抵銷 bundle 不足
+function tplSummary(row) {
+  const ref_ = refOf(row)
+  if (!ref_) return null
+  const srcs = ref_.tpl.sources || []
+  if (!srcs.length) return { kind: 'none' }
+  const ev = srcs.map(s => ({ src: s, ...tplSourceEval(row, s) }))
+  const short = ev.filter(e => e.status === 'short')
+  const review = ev.filter(e => e.status === 'review')
+  const ok = ev.filter(e => e.status === 'ok')
+  const minRate = short.length ? Math.min(...short.map(e => e.rate)) : (ok.length ? Math.min(...ok.map(e => e.rate)) : null)
+  if (srcs.length === 1) return { kind: 'single', e: ev[0], review: review.length }
+  return { kind: 'multi', short: short.length, review: review.length, minRate, total: srcs.length, allZero: ev.every(e => e.status === 'zero') }
+}
+
+function sd4Eval(row) {
+  const ref_ = refOf(row)
+  if (!ref_ || ref_.sd4.mode === 'none') return null
+  return evalSource(ref_.sd4.stock, allocByProduct.value[String(row.product_id)]?.sd4 || 0, ref_.sd4.demand, ref_.sd4.mode, '件')
+}
+
+function evalTitle(e) {
+  if (!e) return ''
+  if (e.status === 'review') return `預計庫存 ${fmtN(e.proj)}${e.unit}；需求需覆核（有效有貨日不足）`
+  if (e.status === 'zero') return `預計庫存 ${fmtN(e.proj)}${e.unit}；需求 0`
+  return `含待入 + 本次分配 − 需求 ＝ ${fmtN(e.proj)} − ${fmtN(e.demand)} ＝ ${gapLabel(e.gap, e.unit)}；${fmtRate(e.rate)}`
+}
+
+function stockTitle(st, unit = '件', folded = false) {
+  if (!st) return ''
+  const lines = [
+    `含待入 ${fmtN(st.total)}${unit}${folded ? '（折單件，只作參考）' : ''} ＝ 當前可用 ${fmtN(st.avail)} ＋ 已分倉PO未完成 ${fmtN(st.po)} ＋ 調入未完成 ${fmtN(st.tr)}`,
+    ...(st.docs || []).map(d => `　· ${d.doc}：${fmtN(d.qty)}`),
+  ]
+  if (st.self_done) lines.push(`本PO已完成調貨 ${fmtN(st.self_done)} 已在可用庫存內，本次分配會先扣掉`)
+  return lines.join('\n')
+}
+
+function sd4DemandTitle(row) {
+  const d = refOf(row)?.sd4
+  if (!d) return ''
+  const per = refData.value?.periods
+  const lines = ['SD4 30天需求 ＝ 各來源（店＋銷售SKU）「3個完整月＋當月」實際sales ÷ 有效有貨日 × 30，再按BOM折單件合計'
+    + (per?.yesterday ? `（截至 ${fmtDay(per.yesterday)}）` : '')]
+  for (const s of d.sources || []) {
+    for (const x of s.per_store || []) {
+      lines.push(`　· ${s.sku}（店${x.store}）：sales ${fmtN(x.sales)}／有效有貨日 ${x.avail_days}天 → ${x.mode === 'review' ? '需覆核（不足28天）' : x.mode === 'none' ? '無觀察期' : `${fmtN(x.demand)}${s.unit}`}${s.factor !== 1 ? ` ×${fmtN(s.factor)}` : ''}`)
+    }
+  }
+  return lines.join('\n')
+}
+
+function tplSalesTitle(row) {
+  const d = refOf(row)?.tpl
+  const per = refData.value?.periods
+  if (!d || !d.sources?.length) return ''
+  return `3PL 近28天（${fmtDay(per?.w4_start)}～${fmtDay(per?.cutoff)}）實際 sales，按BOM折單件合計：${fmtN(d.sales_folded)}（只作參考；餘缺逐SKU判斷）`
+}
+
+// ---- 浮窗（銷售SKU明細 / 到期日批次）— Teleport 到 body；滑鼠移入可繼續看，點一下固定 ----
+const tip = reactive({ kind: '', row: null, top: 0, left: 0, width: 0, tab: 'tpl', pinned: false })
+let tipTimer = null
+function showTip(kind, row, e, pin = false) {
+  clearTimeout(tipTimer)
+  if (tip.pinned && !pin) return
+  const rect = e.currentTarget.getBoundingClientRect()
+  const w = kind === 'detail' ? Math.min(560, window.innerWidth - 24) : 320
+  let left = rect.left + rect.width / 2 - w / 2
+  left = Math.min(Math.max(12, left), window.innerWidth - 12 - w)
+  const n = kind === 'detail' ? Math.max((refOf(row)?.tpl?.sources || []).length, (refOf(row)?.sd4?.sources || []).length) : (refOf(row)?.tpl?.lots || []).length
+  const estH = kind === 'detail' ? 130 + 46 * n : 60 + 24 * n
+  let top = rect.bottom + 6
+  if (top + estH > window.innerHeight - 12) top = Math.max(12, rect.top - 6 - estH)
+  const tab = kind === 'detail' && !(refOf(row)?.tpl?.sources || []).length ? 'sd4' : 'tpl'
+  Object.assign(tip, { kind, row, top, left, width: w, tab: tip.row === row && tip.kind === kind ? tip.tab : tab, pinned: pin })
+}
+function hideTipSoon() { if (tip.pinned) return; clearTimeout(tipTimer); tipTimer = setTimeout(hideTip, 200) }
+function keepTip() { clearTimeout(tipTimer) }
+function hideTip() { clearTimeout(tipTimer); tip.kind = ''; tip.row = null; tip.pinned = false }
+const tipSources = computed(() => {
+  const ref_ = tip.row && refOf(tip.row)
+  if (!ref_) return []
+  return (tip.tab === 'sd4' ? ref_.sd4.sources : ref_.tpl.sources) || []
+})
+
 // rows 改成空数组，由 API 填充。每行结构跟后端 _serialize_po_line 对齐：
 //   { po_line_id, sku, barcode, name, qty, box_qty, remarks, counted,
 //     tpl, ws, extra, combos, combo_options,
@@ -77,6 +260,8 @@ const extraCols = reactive([
 // 刷新后保留用户调过的宽度。表格用 table-layout: fixed，每个固定 th 绑 :style width。
 const COL_WIDTHS_KEY = 'alloc_col_widths'
 const COL_MIN_W = 40
+// 數字欄最寬上限（業務 11-24 Janet：欄位間距要合理 —— 以前拖得太寬的數字欄，載入時收回上限）
+const COL_MAX_W = { qty: 120, counted: 120, box: 120, totalBox: 120, ws: 140, tpl: 160, sd4: 140 }
 // 默认宽度 — Name 给宽一点让长商品名显示全；数字列窄，文本列中等
 const DEFAULT_COL_WIDTHS = {
   qty: 60,       // 總數
@@ -95,6 +280,15 @@ const DEFAULT_COL_WIDTHS = {
 }
 // 非固定列（table-fixed 也需要 width，但不强制 resize handle）
 const EXTRA_COL_W = 90    // 动态额外列
+// 分貨參考欄（展開時 3PL / SD4 分配欄也用固定寬度，不沿用使用者以前拖過的列寬 —— 業務 11-24 Janet：欄位隔太遠）
+const REF_W = { sales: 62, incl: 58, exp: 74, gap3: 100, dem: 58, alloc: 64, gap4: 84 }
+// 展開時文字欄默認收窄，讓原有欄位 + 參考欄在 1920 寬螢幕一屏放得下（收起時照用使用者自己的列寬）
+//   展開時這幾欄也可拖寬（業務 11-26 Ice：Name 拉不開看不到名字），寬度另存一份，不影響收起時的列寬
+const REF_CAP = { remarks: 100, board: 60, barcode: 100, name: 170, dates: 84 }
+const REF_COL_WIDTHS_KEY = 'alloc_col_widths_ref'
+function cw(key) {
+  return refOpen.value && key in REF_CAP ? refColWidths[key] : colWidths[key]
+}
 const ADDCOL_W = 44       // 加列 + 按钮列
 const ACTION_W = 56       // 操作列
 
@@ -105,7 +299,7 @@ function _loadColWidths() {
     if (raw) {
       const saved = JSON.parse(raw)
       for (const k in merged) {
-        if (typeof saved[k] === 'number' && saved[k] >= COL_MIN_W) merged[k] = saved[k]
+        if (typeof saved[k] === 'number' && saved[k] >= COL_MIN_W) merged[k] = Math.min(saved[k], COL_MAX_W[k] || 9999)
       }
     }
   } catch (e) { /* localStorage 不可用或 JSON 坏了 — 用默认值 */ }
@@ -114,9 +308,21 @@ function _loadColWidths() {
 
 const colWidths = reactive(_loadColWidths())
 
+function _loadRefColWidths() {
+  const merged = {}
+  for (const k in REF_CAP) merged[k] = Math.min(colWidths[k], REF_CAP[k])
+  try {
+    const saved = JSON.parse(localStorage.getItem(REF_COL_WIDTHS_KEY) || '{}')
+    for (const k in merged) if (typeof saved[k] === 'number' && saved[k] >= COL_MIN_W) merged[k] = saved[k]
+  } catch (e) { /* 用默認 */ }
+  return merged
+}
+const refColWidths = reactive(_loadRefColWidths())
+
 function _saveColWidths() {
   try {
     localStorage.setItem(COL_WIDTHS_KEY, JSON.stringify(colWidths))
+    localStorage.setItem(REF_COL_WIDTHS_KEY, JSON.stringify(refColWidths))
   } catch (e) { /* 忽略写入失败 */ }
 }
 
@@ -124,11 +330,12 @@ function _saveColWidths() {
 let _resizeKey = null
 let _resizeStartX = 0
 let _resizeStartW = 0
+let _resizeStore = null
 
 function _onColResizeMove(e) {
   if (!_resizeKey) return
   const delta = e.clientX - _resizeStartX
-  colWidths[_resizeKey] = Math.max(COL_MIN_W, _resizeStartW + delta)
+  _resizeStore[_resizeKey] = Math.min(Math.max(COL_MIN_W, _resizeStartW + delta), COL_MAX_W[_resizeKey] || 9999)
 }
 
 function _onColResizeUp() {
@@ -145,8 +352,9 @@ function startColResize(key, e) {
   e.preventDefault()
   e.stopPropagation()
   _resizeKey = key
+  _resizeStore = refOpen.value && key in REF_CAP ? refColWidths : colWidths
   _resizeStartX = e.clientX
-  _resizeStartW = colWidths[key] || DEFAULT_COL_WIDTHS[key] || 80
+  _resizeStartW = _resizeStore[key] || DEFAULT_COL_WIDTHS[key] || 80
   document.body.style.userSelect = 'none'
   document.body.style.cursor = 'col-resize'
   window.addEventListener('mousemove', _onColResizeMove)
@@ -240,6 +448,8 @@ const filteredRows = computed(() => {
       if (filterCount.value === 'matched' && m !== false) return false
       if (filterCount.value === 'over' && m !== 'over') return false
     }
+    // 剔除無3PL售賣SKU：只隱藏所有來源（各店單品 + 所有 bundle）都不走 3PL 的；不看銷量
+    if (excludeNo3pl.value && refData.value && !refOf(r)?.has_tpl) return false
     if (filterExpiry.value === 'no_date' && !hasNoDate(r)) return false
     if (filterExpiry.value === 'has_date' && hasNoDate(r)) return false
     // 各仓位是否已填(>0)
@@ -374,6 +584,9 @@ async function enterPO() {
   loading.value = true
   try {
     const res = await poApi.getAllocation(v)
+    // 换了 PO → 分貨參考回到預設（收起、不剔除）；同一張 PO 刷新 → 保留當前模式、重拉參考
+    const samePO = res.po_name === currentPO.value && entered.value
+    if (!samePO) resetRef()
     // 填充
     currentPO.value = res.po_name
     partnerName.value = res.partner_name || ''
@@ -398,6 +611,7 @@ async function enterPO() {
     extraCols[1] = ec[1] || { name: '', active: false }
     dirtyLineIds.clear()
     entered.value = true
+    if (samePO && refData.value) loadRef()
   } catch (err) {
     if (err.handledByInterceptor) return
     const status = err.response?.status
@@ -424,6 +638,7 @@ function backToEntry() {
   entered.value = false
   rows.splice(0, rows.length)
   dirtyLineIds.clear()
+  resetRef()
 }
 
 // 顶部 🔄 刷新 — 重新拉数据，但保留用户当前的 dirty 输入会有冲突，
@@ -1082,6 +1297,18 @@ onActivated(_autoLoadFromQuery)
 
     <!-- 筛选条：點貨狀態 + 有效期 -->
     <div class="mx-3 sm:mx-4 mt-2 flex items-center gap-x-4 gap-y-1.5 flex-wrap text-[11px] flex-shrink-0">
+      <!-- 分貨參考（v5）：預設收起；剔除是獨立開關 -->
+      <div class="flex items-center gap-2">
+        <button class="px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer"
+                :class="refOpen ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-blue-700 border-blue-300 hover:bg-blue-50'"
+                @click="toggleRef">分貨參考：{{ refOpen ? '收起' : '展開' }}</button>
+        <label class="flex items-center gap-1 cursor-pointer select-none text-gray-600">
+          <input v-model="excludeNo3pl" type="checkbox" class="accent-blue-600 cursor-pointer" />
+          剔除無3PL售賣SKU
+        </label>
+        <span v-if="refLoading" class="text-blue-500">載入參考中…</span>
+        <span v-else-if="excludeNo3pl && refData" class="text-gray-500">原PO {{ rows.length }}行｜顯示 {{ filteredRows.length }}行</span>
+      </div>
       <div class="flex items-center gap-1.5">
         <span class="text-gray-400 font-semibold">點貨</span>
         <button :class="chipCls(filterCount==='all')" @click="filterCount='all'">全部 {{ filterCounts.total }}</button>
@@ -1135,15 +1362,26 @@ onActivated(_autoLoadFromQuery)
                 <th class="px-2.5 py-2 text-center text-[11px] relative" :style="{ width: colWidths.counted + 'px' }" style="color:#0d9488;background:#f0fdfa;">現點<span class="col-resize-handle" @mousedown="startColResize('counted', $event)"></span></th>
                 <th class="px-2.5 py-2 text-center text-[11px] text-gray-500 relative" :style="{ width: colWidths.box + 'px' }">箱入<span class="col-resize-handle" @mousedown="startColResize('box', $event)"></span></th>
                 <th class="px-2.5 py-2 text-center text-[11px] text-gray-500 relative" :style="{ width: colWidths.totalBox + 'px' }">總箱數<span class="col-resize-handle" @mousedown="startColResize('totalBox', $event)"></span></th>
-                <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: colWidths.remarks + 'px' }">Remarks<span class="col-resize-handle" @mousedown="startColResize('remarks', $event)"></span></th>
-                <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: colWidths.board + 'px' }">板<span class="col-resize-handle" @mousedown="startColResize('board', $event)"></span></th>
-                <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: colWidths.barcode + 'px' }">Barcode<span class="col-resize-handle" @mousedown="startColResize('barcode', $event)"></span></th>
+                <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: cw('remarks') + 'px' }">Remarks<span class="col-resize-handle" @mousedown="startColResize('remarks', $event)"></span></th>
+                <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: cw('board') + 'px' }">板<span class="col-resize-handle" @mousedown="startColResize('board', $event)"></span></th>
+                <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: cw('barcode') + 'px' }">Barcode<span class="col-resize-handle" @mousedown="startColResize('barcode', $event)"></span></th>
                 <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: colWidths.sku + 'px' }">SKU<span class="col-resize-handle" @mousedown="startColResize('sku', $event)"></span></th>
-                <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: colWidths.name + 'px' }">Name<span class="col-resize-handle" @mousedown="startColResize('name', $event)"></span></th>
-                <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: colWidths.dates + 'px' }">有效期<span class="col-resize-handle" @mousedown="startColResize('dates', $event)"></span></th>
+                <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: cw('name') + 'px' }">Name<span class="col-resize-handle" @mousedown="startColResize('name', $event)"></span></th>
+                <th class="px-2.5 py-2 text-[11px] text-gray-500 relative" :style="{ width: cw('dates') + 'px' }">{{ refOpen ? '本批有效期' : '有效期' }}<span class="col-resize-handle" @mousedown="startColResize('dates', $event)"></span></th>
                 <th class="px-2.5 py-2 text-center text-[11px] relative" :style="{ width: colWidths.ws + 'px' }" style="color:#065f46;background:#ecfdf5;">WS<span class="col-resize-handle" @mousedown="startColResize('ws', $event)"></span></th>
-                <th class="px-2.5 py-2 text-center text-[11px] relative" :style="{ width: colWidths.tpl + 'px' }" style="color:#1d4ed8;background:#eff6ff;">3PL<span class="col-resize-handle" @mousedown="startColResize('tpl', $event)"></span></th>
-                <th class="px-2.5 py-2 text-center text-[11px] relative" :style="{ width: colWidths.sd4 + 'px' }" style="color:#5b21b6;background:#f5f3ff;">SD4<span class="col-resize-handle" @mousedown="startColResize('sd4', $event)"></span></th>
+                <template v-if="refOpen">
+                  <th class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.sales + 'px' }" style="color:#1d4ed8;background:#eff6ff;" title="3PL 近28天（截至昨日）實際 sales，按BOM折單件合計（只作參考）">3PL<br>單件sales<div class="text-[9px] font-normal opacity-70">折單件</div></th>
+                  <th class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.incl + 'px' }" style="color:#1d4ed8;background:#eff6ff;" title="家族合計，按BOM折單件（只作參考）">3PL<br>含待入<div class="text-[9px] font-normal opacity-70">折單件</div></th>
+                  <th class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.exp + 'px' }" style="color:#1d4ed8;background:#eff6ff;" title="3PL 現有庫存最早到期日（不含本批貨／待入貨）">3PL<br>到期日</th>
+                </template>
+                <th class="px-2.5 py-2 text-center text-[11px] relative" :style="{ width: (refOpen ? REF_W.alloc : colWidths.tpl) + 'px' }" style="color:#1d4ed8;background:#eff6ff;"><template v-if="refOpen">3PL<br>分配</template><template v-else>3PL<span class="col-resize-handle" @mousedown="startColResize('tpl', $event)"></span></template></th>
+                <template v-if="refOpen">
+                  <th class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.gap3 + 'px' }" style="color:#1d4ed8;background:#eff6ff;" title="每個在 3PL 售賣的單個 / bundle 各自判斷（原單位）：含待入 + 本次分配 − 需求；任一不足即標紅">3PL 餘缺<br>(逐SKU)</th>
+                  <th class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.dem + 'px' }" style="color:#5b21b6;background:#f5f3ff;" title="各來源「3個完整月＋當月」實際sales ÷ 有效有貨日 × 30，按BOM折單件合計">SD4<br>需求</th>
+                  <th class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.incl + 'px' }" style="color:#5b21b6;background:#f5f3ff;">SD4<br>含待入</th>
+                </template>
+                <th class="px-2.5 py-2 text-center text-[11px] relative" :style="{ width: (refOpen ? REF_W.alloc : colWidths.sd4) + 'px' }" style="color:#5b21b6;background:#f5f3ff;"><template v-if="refOpen">SD4<br>分配</template><template v-else>SD4<span class="col-resize-handle" @mousedown="startColResize('sd4', $event)"></span></template></th>
+                <th v-if="refOpen" class="px-1.5 py-2 text-center text-[11px]" :style="{ width: REF_W.gap4 + 'px' }" style="color:#5b21b6;background:#f5f3ff;" title="含待入 + 本次分配 − 需求（折單件合計）">SD4 餘缺<br>(合計)</th>
                 <th v-for="c in activeExtraCols" :key="c.index" class="px-1.5 py-2 text-center relative" :style="{ width: EXTRA_COL_W + 'px' }" style="background:#fffbeb;">
                   <input
                     v-model="extraCols[c.index].name"
@@ -1244,6 +1482,28 @@ onActivated(_autoLoadFromQuery)
                     />
                   </td>
 
+                  <!-- 分貨參考：3PL 單件sales / 含待入 / 到期日 -->
+                  <template v-if="refOpen">
+                    <td class="px-1.5 py-2 text-center text-xs" style="background:rgba(239,246,255,.4);">
+                      <span v-if="!refOf(row)" class="text-gray-300">{{ refLoading ? '…' : '' }}</span>
+                      <span v-else-if="!refOf(row).tpl.sources.length" class="text-gray-300">-</span>
+                      <span v-else class="cursor-help" :class="refOf(row).has_bundle ? 'font-bold text-blue-600' : 'font-semibold text-gray-700'"
+                            :title="tplSalesTitle(row)">{{ fmtN(refOf(row).tpl.sales_folded) }}</span>
+                    </td>
+                    <td class="px-1.5 py-2 text-center text-xs cursor-help" style="background:rgba(239,246,255,.4);" :title="refOf(row) ? stockTitle(refOf(row).tpl.stock_folded, '件', true) : ''">
+                      <span v-if="refOf(row) && refOf(row).tpl.sources.length" class="text-gray-700">{{ fmtN(refOf(row).tpl.stock_folded.total) }}</span>
+                      <span v-else-if="refOf(row)" class="text-gray-300">-</span>
+                    </td>
+                    <td class="px-1.5 py-2 text-center text-[11px]" style="background:rgba(239,246,255,.4);">
+                      <template v-if="refOf(row)">
+                        <span v-if="refOf(row).tpl.expiry"
+                              class="text-sky-600 cursor-pointer underline decoration-dotted"
+                              @mouseenter="showTip('lots', row, $event)" @mouseleave="hideTipSoon">{{ fmtDay(refOf(row).tpl.expiry) }}</span>
+                        <span v-else class="text-gray-300">-</span>
+                      </template>
+                    </td>
+                  </template>
+
                   <!-- 3PL -->
                   <td class="px-1.5 py-2 text-center" style="background:rgba(239,246,255,.4);">
                     <div class="flex items-center justify-center gap-0.5">
@@ -1260,11 +1520,67 @@ onActivated(_autoLoadFromQuery)
                     </div>
                   </td>
 
+                  <!-- 分貨參考：3PL 餘缺率 / SD4 需求 / SD4 含待入 -->
+                  <template v-if="refOpen">
+                    <td class="px-1 py-1.5 text-center text-[11px] leading-tight" style="background:rgba(239,246,255,.4);">
+                      <template v-if="tplSummary(row)">
+                        <span v-if="tplSummary(row).kind === 'none'" class="text-gray-300">-</span>
+                        <div v-else class="inline-block px-1.5 py-1 rounded cursor-pointer"
+                             :class="(tplSummary(row).kind === 'single' ? tplSummary(row).e.status === 'short' : tplSummary(row).short) ? 'border border-red-300 bg-red-50' : ''"
+                             @mouseenter="showTip('detail', row, $event)" @mouseleave="hideTipSoon" @click="showTip('detail', row, $event, true)">
+                          <template v-if="tplSummary(row).kind === 'single'">
+                            <template v-if="tplSummary(row).e.status === 'review'"><div class="text-orange-600 font-semibold">需覆核</div></template>
+                            <template v-else-if="tplSummary(row).e.status === 'zero'"><div class="text-gray-400">-／無銷量</div></template>
+                            <template v-else>
+                              <div class="font-bold" :class="tplSummary(row).e.status === 'short' ? 'text-red-600' : 'text-emerald-700'">{{ gapLabel(tplSummary(row).e.gap, tplSummary(row).e.unit) }}</div>
+                              <div :class="tplSummary(row).e.status === 'short' ? 'text-red-600' : 'text-emerald-700'">{{ fmtRate(tplSummary(row).e.rate) }}</div>
+                            </template>
+                          </template>
+                          <template v-else>
+                            <template v-if="tplSummary(row).short">
+                              <div class="text-red-600 font-bold">{{ tplSummary(row).short }}款不足</div>
+                              <div class="text-red-600">最缺 {{ fmtRate(tplSummary(row).minRate) }}</div>
+                            </template>
+                            <div v-else-if="tplSummary(row).review === tplSummary(row).total" class="text-orange-600 font-semibold">需覆核</div>
+                            <div v-else-if="tplSummary(row).allZero" class="text-gray-400">-／無銷量</div>
+                            <template v-else>
+                              <div class="text-emerald-700 font-bold">{{ tplSummary(row).review ? '其餘足夠' : '全數足夠' }}</div>
+                              <div v-if="tplSummary(row).minRate != null" class="text-emerald-700">最少 {{ fmtRate(tplSummary(row).minRate) }}</div>
+                            </template>
+                            <div v-if="tplSummary(row).review && tplSummary(row).review !== tplSummary(row).total" class="text-orange-600">{{ tplSummary(row).review }}款需覆核</div>
+                          </template>
+                          <div class="text-[10px] text-blue-600 underline decoration-dotted">明細</div>
+                        </div>
+                      </template>
+                    </td>
+                    <td class="px-1.5 py-2 text-center text-xs cursor-help" style="background:rgba(245,243,255,.4);" :title="sd4DemandTitle(row)">
+                      <template v-if="refOf(row)">
+                        <span v-if="refOf(row).sd4.mode === 'none'" class="text-gray-300">-</span>
+                        <span v-else-if="refOf(row).sd4.mode === 'review'" class="text-orange-600 text-[11px] font-semibold">需覆核</span>
+                        <span v-else class="font-semibold text-gray-700">{{ fmtN(refOf(row).sd4.demand) }}</span>
+                      </template>
+                    </td>
+                    <td class="px-1.5 py-2 text-center text-xs cursor-help" style="background:rgba(245,243,255,.4);" :title="refOf(row) ? stockTitle(refOf(row).sd4.stock, '件', true) : ''">
+                      <span v-if="refOf(row)" class="text-gray-700">{{ fmtN(refOf(row).sd4.stock.total) }}</span>
+                    </td>
+                  </template>
+
                   <!-- SD4 (computed) -->
                   <td class="px-1.5 py-2 text-center" style="background:rgba(245,243,255,.4);">
                     <span class="inline-block min-w-[2rem] px-2 py-0.5 rounded-full text-xs font-bold" :class="sd4Class(calcSD4(row))">
                       {{ calcSD4(row) }}
                     </span>
+                  </td>
+                  <td v-if="refOpen" class="px-1 py-1.5 text-center text-[11px] leading-tight" style="background:rgba(245,243,255,.4);" :title="evalTitle(sd4Eval(row))">
+                    <template v-if="sd4Eval(row)">
+                      <div v-if="sd4Eval(row).status === 'review'" class="text-orange-600 font-semibold">需覆核</div>
+                      <div v-else-if="sd4Eval(row).status === 'zero'" class="text-gray-400">-／無銷量</div>
+                      <template v-else>
+                        <div class="font-bold" :class="sd4Eval(row).status === 'short' ? 'text-red-600' : 'text-emerald-700'">{{ gapLabel(sd4Eval(row).gap, '件') }}</div>
+                        <div :class="sd4Eval(row).status === 'short' ? 'text-red-600' : 'text-emerald-700'">{{ fmtRate(sd4Eval(row).rate) }}</div>
+                      </template>
+                    </template>
+                    <span v-else-if="refOf(row)" class="text-gray-300">-</span>
                   </td>
 
                   <!-- 额外列 -->
@@ -1310,6 +1626,7 @@ onActivated(_autoLoadFromQuery)
                   <td class="px-2.5 py-1.5 text-gray-300 text-center">—</td>
                   <!-- WS 位:combo 只走 3PL,WS 恒空 -->
                   <td class="px-1.5 py-1.5 text-gray-300 text-center">—</td>
+                  <template v-if="refOpen"><td></td><td></td><td></td></template>
                   <!-- 3PL 位:combo 的实际录入 -->
                   <td class="px-1.5 py-1.5 text-center" style="background:rgba(239,246,255,.4);">
                     <input
@@ -1321,9 +1638,26 @@ onActivated(_autoLoadFromQuery)
                       class="w-14 p-1 border rounded text-center text-xs font-semibold"
                       style="border-color:#bfdbfe;"
                     />
+                    <div v-if="refOpen && (parseInt(c.tpl) || 0) > 0" class="text-[10px] text-blue-400 leading-tight">折{{ fmtN((parseInt(c.tpl) || 0) * (c.multiplier || 1)) }}件</div>
                   </td>
+                  <template v-if="refOpen">
+                    <!-- 這個 bundle 自己的多／差（原單位） -->
+                    <td class="px-1 py-1.5 text-center text-[11px] leading-tight" style="background:rgba(239,246,255,.4);" :title="comboSrc(row, c) ? evalTitle(tplSourceEval(row, comboSrc(row, c))) : '此組合裝目前沒有在 3PL 售賣'">
+                      <template v-if="comboSrc(row, c)">
+                        <div v-if="tplSourceEval(row, comboSrc(row, c)).status === 'review'" class="text-orange-600 font-semibold">需覆核</div>
+                        <div v-else-if="tplSourceEval(row, comboSrc(row, c)).status === 'zero'" class="text-gray-400">-／無銷量</div>
+                        <template v-else>
+                          <div class="font-bold" :class="tplSourceEval(row, comboSrc(row, c)).status === 'short' ? 'text-red-600' : 'text-emerald-700'">{{ gapLabel(tplSourceEval(row, comboSrc(row, c)).gap, comboSrc(row, c).unit) }}</div>
+                          <div :class="tplSourceEval(row, comboSrc(row, c)).status === 'short' ? 'text-red-600' : 'text-emerald-700'">{{ fmtRate(tplSourceEval(row, comboSrc(row, c)).rate) }}</div>
+                        </template>
+                      </template>
+                      <span v-else class="text-gray-300">-</span>
+                    </td>
+                    <td></td><td></td>
+                  </template>
                   <!-- SD4 位 -->
                   <td class="px-1.5 py-1.5 text-gray-300 text-center">—</td>
+                  <td v-if="refOpen"></td>
                   <td v-for="ec in activeExtraCols" :key="ec.index" class="px-1 py-1.5 text-gray-300 text-center">—</td>
                   <td v-if="canAddCol"></td>
                   <td class="px-2.5 py-1.5 text-center">
@@ -1350,16 +1684,20 @@ onActivated(_autoLoadFromQuery)
                 <td class="px-2.5 py-2 text-center" style="background:#f0fdfa;">
                   <span class="font-bold" :class="footerStats.tCo === footerStats.tQ ? 'text-gray-800' : 'text-red-600'">{{ footerStats.tCo }}</span>
                 </td>
-                <td></td><td></td><td></td><td></td><!-- 箱入/總箱數/Remarks/板 -->
-                <td></td><!-- Barcode -->
-                <td class="px-2.5 py-2">合計</td><!-- SKU -->
+                <td></td><td></td><!-- 箱入/總箱數 -->
+                <td></td><!-- Remarks -->
+                <td></td><td></td><!-- 板/Barcode -->
+                <td class="px-2.5 py-2">{{ refOpen ? '本頁合計' : '合計' }}</td><!-- SKU -->
                 <td></td><!-- Name -->
                 <td></td><!-- 有效期 -->
                 <td class="px-2.5 py-2 text-center" style="color:#065f46;background:#ecfdf5;">{{ footerStats.tW }}</td>
+                <template v-if="refOpen"><td style="background:#eff6ff;"></td><td style="background:#eff6ff;"></td><td style="background:#eff6ff;"></td></template>
                 <td class="px-2.5 py-2 text-center" style="color:#1d4ed8;background:#eff6ff;">{{ footerStats.tT }}</td>
+                <template v-if="refOpen"><td style="background:#eff6ff;"></td><td style="background:#f5f3ff;"></td><td style="background:#f5f3ff;"></td></template>
                 <td class="px-2.5 py-2 text-center" style="background:#f5f3ff;">
                   <span class="inline-block min-w-[2rem] px-2 py-0.5 rounded-full text-xs font-bold" :class="sd4Class(footerStats.tS)">{{ footerStats.tS }}</span>
                 </td>
+                <td v-if="refOpen" style="background:#f5f3ff;"></td>
                 <td v-for="c in activeExtraCols" :key="c.index" class="px-1 py-2 text-center" style="background:#fffbeb;color:#92400e;">{{ footerStats.tE[c.index] }}</td>
                 <td v-if="canAddCol"></td>
                 <td></td>
@@ -1495,6 +1833,87 @@ onActivated(_autoLoadFromQuery)
           </span>
           <span v-if="comboHas(rowIndex(activeRow), opt.sku)" class="text-emerald-600">✓</span>
         </button>
+      </div>
+    </Teleport>
+
+    <!-- 分貨參考浮窗：銷量明細（含 bundle／原箱）／3PL 現有批次 -->
+    <Teleport to="body">
+      <div v-if="tip.kind && tip.row && refOf(tip.row)"
+           class="bg-white border border-gray-200 rounded-lg shadow-xl text-[11px] overflow-hidden"
+           :style="{ position: 'fixed', top: tip.top + 'px', left: tip.left + 'px', width: tip.width + 'px', zIndex: 70 }"
+           @mouseenter="keepTip" @mouseleave="hideTipSoon">
+        <template v-if="tip.kind === 'detail'">
+          <div class="px-3 pt-2.5 pb-1.5 flex items-center gap-2">
+            <span class="font-bold text-gray-800 text-[12px]">{{ tip.row.sku }}｜各銷售SKU</span>
+            <span class="flex-1"></span>
+            <button class="border-0 bg-transparent cursor-pointer text-[12px] px-1" :class="tip.pinned ? 'text-blue-600' : 'text-gray-400'"
+                    :title="tip.pinned ? '已固定（按 ✕ 關閉）' : '固定浮窗'" @click="tip.pinned = !tip.pinned">📌</button>
+            <button class="border-0 bg-transparent cursor-pointer text-gray-400 text-[13px] px-1" title="關閉" @click="hideTip">✕</button>
+          </div>
+          <div class="px-3 pb-1.5 flex items-center gap-1.5">
+            <button class="px-3 py-0.5 rounded border text-[11px] font-semibold cursor-pointer"
+                    :class="tip.tab === 'tpl' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-blue-600 border-blue-300'"
+                    @click="tip.tab = 'tpl'">3PL</button>
+            <button class="px-3 py-0.5 rounded border text-[11px] font-semibold cursor-pointer"
+                    :class="tip.tab === 'sd4' ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-violet-600 border-violet-300'"
+                    @click="tip.tab = 'sd4'">SD4</button>
+            <span class="text-gray-400 ml-1">{{ tip.tab === 'tpl' ? '各SKU獨立計算，不能互相抵扣' : 'SD4 按BOM折單件後合計' }}</span>
+          </div>
+          <div class="px-3 pb-1 text-gray-500">
+            <span class="font-semibold text-gray-700">月sales／缺貨天數</span>
+            <span class="ml-1">3個完整月＋當月｜截至 {{ fmtDay(refData.periods.yesterday) }}</span>
+          </div>
+          <div v-if="tip.tab === 'tpl'" class="px-3 pb-1 text-gray-500">
+            表格「3PL sales」＝近28天（{{ fmtDay(refData.periods.w4_start) }}～{{ fmtDay(refData.periods.cutoff) }}），已包含當月欄的日子。
+          </div>
+          <div class="px-2 pb-1 overflow-x-auto">
+            <table v-if="tipSources.length" class="w-full border-collapse">
+              <thead>
+                <tr class="text-gray-500" style="background:#f9fafb;">
+                  <th class="px-2 py-1 text-left font-semibold">銷售SKU</th>
+                  <th class="px-2 py-1 text-center font-semibold">含待入庫存</th>
+                  <th v-for="m in refData.periods.months" :key="m.key" class="px-1.5 py-1 text-center font-semibold">{{ Number(m.key.slice(5)) }}月{{ m.current ? '＊' : '' }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="src in tipSources" :key="src.product_id" class="border-t border-gray-100">
+                  <td class="px-2 py-1">
+                    <div class="font-mono font-bold" :class="src.is_base ? 'text-gray-800' : 'text-blue-600'">{{ src.sku }}</div>
+                    <div class="text-gray-400">{{ src.is_base ? `單個／${src.unit}` : `×${fmtN(src.factor)}／${src.unit}` }}</div>
+                  </td>
+                  <td class="px-2 py-1 text-center" :title="stockTitle(src.stock, src.unit)">
+                    <div class="font-semibold">{{ fmtN(src.stock.total) }}{{ src.unit }}</div>
+                    <div class="text-gray-400 text-[10px]">可用{{ fmtN(src.stock.avail) }}+待入{{ fmtN((src.stock.po || 0) + (src.stock.tr || 0)) }}</div>
+                  </td>
+                  <td v-for="m in src.months" :key="m.key" class="px-1.5 py-1 text-center">
+                    <div class="font-semibold">{{ fmtN(m.sales) }}</div>
+                    <div v-if="m.oos" class="text-red-600 text-[10px]">缺{{ m.oos }}天</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-else class="px-2 py-3 text-gray-400 text-center">目前沒有在 {{ tip.tab === 'tpl' ? '3PL' : 'SD4' }} 售賣的銷售SKU</div>
+          </div>
+          <div class="px-3 py-1.5 text-gray-400" style="border-top:1px solid #f3f4f6;">
+            ＊當月截至資料更新日；sales及庫存均按各SKU原單位。缺貨天數只計 {{ fmtDay(refData.periods.oos_since) }} 起有記錄的日子。
+          </div>
+        </template>
+        <template v-else-if="tip.kind === 'lots'">
+          <div class="px-3 py-2 font-bold text-gray-600" style="background:#f0f9ff;border-bottom:1px solid #e0f2fe;">
+            {{ tip.row.sku }} · 3PL 現有庫存批次
+          </div>
+          <div v-for="(l, i) in refOf(tip.row).tpl.lots" :key="i" class="px-3 py-1 flex justify-between border-t border-gray-50">
+            <span class="font-mono text-gray-600">{{ l.lot || '（無批次）' }}</span>
+            <span :class="l.expiry ? 'text-gray-800' : 'text-gray-300'">{{ fmtDay(l.expiry) }}</span>
+            <span class="font-semibold">{{ fmtN(l.qty) }} 件</span>
+          </div>
+          <div class="px-3 py-1.5 text-gray-400" style="border-top:1px solid #f3f4f6;">
+            <template v-if="refOf(tip.row).tpl.stock_folded">
+              只列已在 3PL 的現有庫存；待入貨不列。含待入（折單件）{{ fmtN(refOf(tip.row).tpl.stock_folded.total) }} ＝ 現有可用 {{ fmtN(refOf(tip.row).tpl.stock_folded.avail) }} ＋ 待入 {{ fmtN((refOf(tip.row).tpl.stock_folded.total || 0) - (refOf(tip.row).tpl.stock_folded.avail || 0)) }}
+            </template>
+            <template v-else>只列已在 3PL 的現有庫存；待入貨不列。</template>
+          </div>
+        </template>
       </div>
     </Teleport>
   </div>

@@ -10,7 +10,7 @@
  *      → 仓务问「这个 SKU 还有没有货」，真正要知道的是整个家族合起来等于多少散装。
  *        只看单个 SKU 会误判：组合装没货但散装有，其实砌得出。
  */
-import { ref } from 'vue'
+import { ref, nextTick } from 'vue'
 import { inventory } from '@/api'
 import { useGlobalLoading } from '@/composables/useGlobalLoading'
 import { showToast } from '@/composables/useToast'
@@ -20,6 +20,14 @@ const searchQuery = ref('')
 const searchResults = ref(null)   // null = 未搜过；[] = 没结果；[...] = 结果
 const searchHasMore = ref(false)  // 后端结果是否被截断（命中 > SEARCH_LIMIT）
 const searching = ref(false)
+
+// 按 ✕ / 清除 后把光标放回输入框，员工可以直接扫下一个（仓库 2026-12-08 要求）
+const searchInputEl = ref(null)
+const invInputEl = ref(null)
+const famInputEl = ref(null)
+function focusEl(el) {
+  nextTick(() => el.value?.focus())
+}
 
 // ===== 庫存查詢 =====
 const invSku = ref('')
@@ -41,6 +49,7 @@ function clearSearch() {
   searchQuery.value = ''
   searchResults.value = null
   searchHasMore.value = false
+  focusEl(searchInputEl)
 }
 
 async function doSearch() {
@@ -95,6 +104,7 @@ function clearInv() {
   invSku.value = ''
   invResult.value = null
   invError.value = null
+  focusEl(invInputEl)
 }
 
 async function doInventory() {
@@ -130,6 +140,7 @@ function clearFam() {
   famQuery.value = ''
   famResult.value = null
   famError.value = null
+  focusEl(famInputEl)
 }
 
 async function doFamily() {
@@ -203,6 +214,7 @@ function fmtQty(n) {
         <form class="flex gap-3 flex-wrap mb-5" @submit.prevent="doSearch">
           <div class="relative flex-1 min-w-[220px]">
             <input
+              ref="searchInputEl"
               v-model="searchQuery"
               type="text"
               placeholder="輸入 SKU / Barcode / 中英文名稱..."
@@ -309,6 +321,7 @@ function fmtQty(n) {
         <form class="flex gap-3 flex-wrap mb-5" @submit.prevent="doInventory">
           <div class="relative flex-1 min-w-[220px]">
             <input
+              ref="invInputEl"
               v-model="invSku"
               type="text"
               placeholder="請輸入精確的 SKU (如: LT10009829)"
@@ -438,6 +451,7 @@ function fmtQty(n) {
         <form class="flex gap-3 flex-wrap mb-5" @submit.prevent="doFamily">
           <div class="relative flex-1 min-w-[220px]">
             <input
+              ref="famInputEl"
               v-model="famQuery"
               type="text"
               placeholder="輸入 SKU 或掃條碼,按 Enter 即查"
