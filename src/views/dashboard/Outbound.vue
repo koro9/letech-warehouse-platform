@@ -122,6 +122,7 @@ async function loadOrder() {
     // 或扫子件凑套（扫满 qtyPer 次 = 1 件）。两者都让母件 scanned +1。
     items.value = data.items.map((it) => ({
       sku: it.sku,
+      skuHints: it.sku_hints || [],
       name: it.name,
       barcode: it.barcode,
       barcode2: it.barcode2 || '',
@@ -138,6 +139,7 @@ async function loadOrder() {
       isBom: it.is_bom || false,
       components: (it.components || []).map((c) => ({
         sku: c.sku,
+        skuHints: c.sku_hints || [],
         name: c.name,
         barcode: c.barcode,
         barcodes: c.barcodes && c.barcodes.length
@@ -719,7 +721,7 @@ onActivated(() => {
             <!-- 行高 ≥ 76px 方便手指点；齐数整行转浅绿 -->
             <tr class="h-[76px]" :class="it.scanned >= it.required ? 'bg-green-50' : ''">
               <td class="font-mono font-semibold">{{ it.sku }}</td>
-              <td>{{ it.name }}</td>
+              <td>{{ it.name }}<div v-for="hint in it.skuHints" :key="hint" class="text-sm font-semibold text-blue-800 break-words">{{ hint }}</div></td>
               <td class="hidden lg:table-cell font-mono text-base font-semibold text-gray-700">{{ it.barcode }}</td>
               <td class="hidden lg:table-cell font-mono text-sm text-gray-500">
                 <div v-for="b in it.barcodes.filter((x) => x !== it.barcode)" :key="b" class="break-all">{{ b }}</div>
@@ -788,7 +790,7 @@ onActivated(() => {
                  整行加深琥珀色 + 左侧色条，让母子单一眼可辨 -->
             <tr v-for="c in it.components" :key="it.sku + '-' + c.sku" class="bg-amber-100/80 border-l-4 border-amber-400">
               <td class="font-mono text-xs text-amber-800 pl-6">└ {{ c.sku }}</td>
-              <td class="text-sm text-amber-900">{{ c.name }}</td>
+              <td class="text-sm text-amber-900">{{ c.name }}<div v-for="hint in c.skuHints" :key="hint" class="text-sm font-semibold text-blue-800 break-words">{{ hint }}</div></td>
               <td class="hidden lg:table-cell font-mono text-sm font-semibold text-amber-700">{{ c.barcode }}</td>
               <td class="hidden lg:table-cell"></td>
               <td class="text-center font-mono text-xs"
@@ -830,6 +832,7 @@ onActivated(() => {
             <div class="flex-1 min-w-0">
               <div class="font-mono font-semibold text-sm text-gray-800 truncate">{{ it.sku }}</div>
               <div class="text-xs text-gray-600 mt-0.5 line-clamp-2">{{ it.name }}</div>
+              <div v-for="hint in it.skuHints" :key="hint" class="text-sm font-semibold text-blue-800 break-words">{{ hint }}</div>
             </div>
             <div class="text-right flex-shrink-0">
               <div class="text-xs text-gray-400">已掃 / 需求</div>
@@ -859,7 +862,7 @@ onActivated(() => {
               v-for="c in it.components" :key="it.sku + '-' + c.sku"
               class="flex items-center justify-between gap-2 text-xs text-amber-900 px-2 py-1 rounded border-l-4 border-amber-400 bg-amber-100/80"
             >
-              <span class="truncate flex-1">└ {{ c.name }}</span>
+              <div class="min-w-0 flex-1"><div class="truncate">└ {{ c.name }}</div><div v-for="hint in c.skuHints" :key="hint" class="text-sm font-semibold text-blue-800 break-words">{{ hint }}</div></div>
               <span v-if="c.systemExpiry" class="font-mono flex-shrink-0 text-amber-700/80"
                     title="庫存最早批次（FEFO 推測，非系統預留）">
                 {{ c.systemExpiry }} *
