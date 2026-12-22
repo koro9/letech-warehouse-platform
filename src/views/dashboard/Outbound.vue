@@ -309,6 +309,7 @@ async function scanSku() {
   }
   item.unlocked = true   // 扫到这一行（母件或子件）→ 解锁触屏按钮
 
+  const copies = comp ? 1 : labelsForSets(item, 1)
   // 纯前端累加 — 不调 API，反应即时
   if (comp) {
     // 扫子件 — 凑套：满 qtyPer 个 = 1 个母件
@@ -328,8 +329,7 @@ async function scanSku() {
   // 背景预热标签数据（不打印，不阻塞）— 员工后续点 [🖨️] 时 cache 命中
   preloadLabel(item)
 
-  // toggle 开启 → 扫一件印一张（背景排队，不挡下一枪）
-  if (printAfterScan.value) queuePrint(item, 1)
+  if (printAfterScan.value) queuePrint(item, copies)
   focusSku()   // 打印后焦点会被抢走 → 拉回扫码框，方便连续扫
 
   await validateIfComplete()
@@ -372,13 +372,27 @@ function qtyFill(item) {
 }
 
 async function addQty(item, n) {
+  const copies = labelsForSets(item, n)
   item.scanned += n
   // 按钮加的是整件母件 → BOM 半套子件零头清掉（同扫母件）
   if (item.isBom) item.components.forEach((c) => { c.scanned = 0 })
   preloadLabel(item)
-  if (printAfterScan.value) queuePrint(item, n)
+  if (printAfterScan.value) queuePrint(item, copies)
   focusSku()
   await validateIfComplete()
+}
+
+// 同款多件装按单件贴标。不同商品的混合套装不能共用一款标签，保留原来的列印规则。
+function packComponent(item) {
+  const [c] = item.components
+  return item.components.length === 1 && Number.isInteger(c.qtyPer) && c.qtyPer > 1 ? c : null
+}
+
+// 先扫 1 件再补齐 3 套 × 4 件，只追加 11 份。清空零头前计算，
+// 不依赖还在异步排队的 printed。扫码和提交给 Odoo 的数量仍按套计算。
+function labelsForSets(item, sets) {
+  const c = packComponent(item)
+  return c ? sets * c.qtyPer - c.scanned : sets
 }
 
 // 打印队列：背景跑，不挡员工继续扫下一行。
@@ -408,12 +422,15 @@ function queuePrint(item, n) {
  */
 // ── Label Master 候选条码 ──────────────────────────────────────
 // 重包装母件(如 ASA-114423A / FRIT-113427B)自己常无 master，真 master 在
-// 子件真条码上(如 4946842541454)。所以查 master 时按 [母件, 子件...] 依次试，
+// 子件真条码上(如 4946842541454)。所以查 master 时按候选条码依次试，
 // 第一个查到的就用 —— 等于"按你扫的子件真条码也能查到"。
 function labelCandidates(item) {
   const out = []
   const seen = new Set()
-  for (let b of [item.barcode, ...((item.components || []).map(c => c.barcode))]) {
+  // 同款多件装优先用单件标签，只有母件有资料时仍可回退。
+  const pack = packComponent(item)
+  const candidates = pack ? [pack.barcode, item.barcode] : [item.barcode, ...item.components.map(c => c.barcode)]
+  for (let b of candidates) {
     b = (b || '').trim()
     if (b && !seen.has(b)) { seen.add(b); out.push(b) }
   }
