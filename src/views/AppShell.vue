@@ -64,19 +64,22 @@ function prefetchViews() {
       import('@/views/shelf/MobilePutaway.vue'),
       import('@/views/shelf/ShelfManage.vue'),
       import('@/views/shelf/BindList.vue'),
-      // 年底盤點系統
-      import('@/views/ystk/Overview.vue'),
-      import('@/views/ystk/Deliveries.vue'),
-      import('@/views/ystk/Moves.vue'),
-      import('@/views/ystk/Diff.vue'),
-      import('@/views/ystk/CountBoard.vue'),
-      import('@/views/ystk/CountSkus.vue'),
-      import('@/views/ystk/CountLogs.vue'),
-      // 區域盤點
-      import('@/views/zonecount/Overview.vue'),
-      import('@/views/zonecount/Tasks.vue'),
-      import('@/views/zonecount/Results.vue'),
-      import('@/views/zonecount/Logs.vue'),
+      // 兼职不预加载盘点管理页面
+      ...(auth.isInternal ? [
+        // 年底盤點系統
+        import('@/views/ystk/Overview.vue'),
+        import('@/views/ystk/Deliveries.vue'),
+        import('@/views/ystk/Moves.vue'),
+        import('@/views/ystk/Diff.vue'),
+        import('@/views/ystk/CountBoard.vue'),
+        import('@/views/ystk/CountSkus.vue'),
+        import('@/views/ystk/CountLogs.vue'),
+        // 區域盤點
+        import('@/views/zonecount/Overview.vue'),
+        import('@/views/zonecount/Tasks.vue'),
+        import('@/views/zonecount/Results.vue'),
+        import('@/views/zonecount/Logs.vue'),
+      ] : []),
     ])
   })
 }
@@ -84,17 +87,20 @@ function prefetchViews() {
 onMounted(prefetchViews)
 
 // 顶部业务系统 tab — shortLabel 给平板紧凑布局用
-const systems = [
+const allSystems = [
   { key: 'dashboard', label: '📤 出貨作業中心', shortLabel: '📤 出貨', home: { name: 'home' } },
   { key: 'receiving', label: '📦 PO 收貨平台',   shortLabel: '📦 收貨', home: { name: 'receiving-dashboard' } },
   { key: 'query',     label: '🔍 智能查詢',       shortLabel: '🔍 查詢', home: { name: 'query-home' } },
   // 每日盤點暂时隐藏（2026-12-14 Koro：没人用；路由和页面保留，恢复时把这行解开即可）
   // { key: 'stocktake', label: '📋 每日盤點',       shortLabel: '📋 盤點', home: { name: 'stocktake' } },
   { key: 'shelf',     label: '🏭 倉庫作業中心',   shortLabel: '🏭 倉庫', home: { name: 'shelf-structure' } },
-  // 「盤點」= 年底盤點系統（le_stocktake，Koro 2026-12-16 定）：首頁是盤點系統總覽；
-  // 盤點錄入仍沿用區域盤點的任務單 / PDA，所以那幾頁掛在同一個菜單下面
   { key: 'zonecount', label: '🧮 盤點',           shortLabel: '🧮 盤點', home: { name: 'ystk-overview' } },
 ]
+
+// 桌面顶栏和手机抽屉共用首页路由的权限规则。
+const systems = computed(() => allSystems.filter(sys =>
+  auth.canAccess(router.resolve(sys.home).meta.requires),
+))
 
 // 每个系统的侧边栏项 — 跟 demo 顺序对齐
 // disabled: true 表示页面尚未实现（点击不路由）
