@@ -2,6 +2,10 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useGlobalLoading } from '@/composables/useGlobalLoading'
 
+// 仓库主账号用 Odoo 登录。兼职扫胸牌登录，即使共用同一台设备也不开放盘点管理页。
+// 场次操作仍由后端 can_manage 单独授权。
+const countMeta = { system: 'zonecount', requires: 'type:internal' }
+
 /**
  * 路由组织：
  *   - 登录：/login
@@ -66,19 +70,24 @@ const routes = [
       { path: 'shelf/bindings',  name: 'shelf-bindings',  component: () => import('@/views/shelf/BindList.vue'), meta: { system: 'shelf' } },
 
       // ===== 年底盤點系統（le_stocktake：場次 / 流程按鈕 / 盤點出貨單 / 流水 / 實盤差額） =====
-      { path: 'ystk',            name: 'ystk-overview',   component: () => import('@/views/ystk/Overview.vue'),   meta: { system: 'zonecount' } },
-      { path: 'ystk/deliveries', name: 'ystk-deliveries', component: () => import('@/views/ystk/Deliveries.vue'), meta: { system: 'zonecount' } },
-      { path: 'ystk/moves',      name: 'ystk-moves',      component: () => import('@/views/ystk/Moves.vue'),      meta: { system: 'zonecount' } },
-      { path: 'ystk/diff',       name: 'ystk-diff',       component: () => import('@/views/ystk/Diff.vue'),       meta: { system: 'zonecount' } },
-      { path: 'ystk/count',      name: 'ystk-count',      component: () => import('@/views/ystk/CountBoard.vue'), meta: { system: 'zonecount' } },
-      { path: 'ystk/count/skus', name: 'ystk-count-skus', component: () => import('@/views/ystk/CountSkus.vue'),  meta: { system: 'zonecount' } },
-      { path: 'ystk/count/logs', name: 'ystk-count-logs', component: () => import('@/views/ystk/CountLogs.vue'),  meta: { system: 'zonecount' } },
+      { path: 'ystk',            name: 'ystk-overview',   component: () => import('@/views/ystk/Overview.vue'),   meta: countMeta },
+      { path: 'ystk/deliveries', name: 'ystk-deliveries', component: () => import('@/views/ystk/Deliveries.vue'), meta: countMeta },
+      { path: 'ystk/moves',      name: 'ystk-moves',      component: () => import('@/views/ystk/Moves.vue'),      meta: countMeta },
+      { path: 'ystk/diff',       name: 'ystk-diff',       component: () => import('@/views/ystk/Diff.vue'),       meta: countMeta },
+      { path: 'ystk/count',      name: 'ystk-count',      component: () => import('@/views/ystk/CountBoard.vue'), meta: countMeta },
+      { path: 'ystk/count/skus', name: 'ystk-count-skus', component: () => import('@/views/ystk/CountSkus.vue'),  meta: countMeta },
+      { path: 'ystk/count/logs', name: 'ystk-count-logs', component: () => import('@/views/ystk/CountLogs.vue'),  meta: countMeta },
 
       // ===== 區域盤點（年底大盤點：按貨架分任務單，PDA 盤、電腦版分配 / 覆核寫回） =====
-      { path: 'zonecount',         name: 'zone-overview', component: () => import('@/views/zonecount/Overview.vue'), meta: { system: 'zonecount' } },
-      { path: 'zonecount/tasks',   name: 'zone-tasks',    component: () => import('@/views/zonecount/Tasks.vue'),    meta: { system: 'zonecount' } },
-      { path: 'zonecount/results', name: 'zone-results',  component: () => import('@/views/zonecount/Results.vue'),  meta: { system: 'zonecount' } },
-      { path: 'zonecount/logs',    name: 'zone-logs',     component: () => import('@/views/zonecount/Logs.vue'),     meta: { system: 'zonecount' } },
+      {
+        path: 'zonecount', name: 'zone-overview', component: () => import('@/views/zonecount/Overview.vue'),
+        meta: countMeta,
+        // 旧菜单和书签进入新版总览。指定批次的旧链接仍打开对应的区域盘点。
+        beforeEnter: to => to.query.batch ? true : { name: 'ystk-overview', query: to.query, hash: to.hash },
+      },
+      { path: 'zonecount/tasks',   name: 'zone-tasks',    component: () => import('@/views/zonecount/Tasks.vue'),    meta: countMeta },
+      { path: 'zonecount/results', name: 'zone-results',  component: () => import('@/views/zonecount/Results.vue'),  meta: countMeta },
+      { path: 'zonecount/logs',    name: 'zone-logs',     component: () => import('@/views/zonecount/Logs.vue'),     meta: countMeta },
     ],
   },
   {
