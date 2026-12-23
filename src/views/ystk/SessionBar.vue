@@ -75,7 +75,7 @@ async function create() {
         </label>
         <span v-if="currentSession" class="text-xs font-bold rounded-lg px-3 py-1"
               :class="SESSION_STATES[currentSession.state]?.cls">
-          {{ SESSION_STATES[currentSession.state]?.label }}
+          {{ currentSession.aborted ? (currentSession.state === 'done' ? '已取消交接' : '恢復中') : SESSION_STATES[currentSession.state]?.label }}
         </span>
         <button v-if="canManage && !creating" type="button"
                 class="g-btn bg-white border border-gray-200 text-gray-600 !px-4 !py-1.5 text-sm"

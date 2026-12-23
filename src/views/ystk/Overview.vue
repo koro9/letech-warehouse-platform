@@ -24,7 +24,11 @@ async function load() {
   if (!sessionId.value) { data.value = null; return }
   loading.value = true
   try {
-    data.value = await ystk.getOverview(sessionId.value)
+    const id = sessionId.value
+    const result = await ystk.getOverview(id)
+    if (id !== sessionId.value) return
+    data.value = result
+    if (currentSession.value?.id === id) Object.assign(currentSession.value, result.session)
   } catch (err) {
     if (!err.handledByInterceptor) showToast(errText(err, '載入總覽失敗'), 'error')
   } finally {
@@ -53,9 +57,15 @@ const STAGES = [
   { key: 'merging', label: '並軌', time: 'merge_started_at' },
   { key: 'done', label: '解凍', time: 'unfreeze_at' },
 ]
+const visibleStages = computed(() => s.value?.aborted ? [
+  STAGES[0], STAGES[1],
+  { key: 'merging', label: '恢復預留與交貨單', time: 'merge_started_at' },
+  { key: 'done', label: '交回 Odoo', time: 'unfreeze_at' },
+] : STAGES)
 const stageIdx = computed(() => {
   const x = s.value
   if (!x) return 0
+  if (x.aborted) return x.state === 'done' ? 3 : 2
   if (x.state === 'frozen') return x.times.rebased_at ? 4 : 2
   return { draft: 0, handover: 1, counting: 3, merging: 5, done: 6 }[x.state] ?? 0
 })
@@ -96,6 +106,7 @@ const diffCards = computed(() => {
 
 // ---------------- 按鈕 ----------------
 async function op(name, body = {}, ok = '已完成') {
+  if (busy.value || s.value?.id !== sessionId.value) return
   busy.value = true
   try {
     await ystk.sessionOp(sessionId.value, name, body)
@@ -120,8 +131,8 @@ function confirmByName(text) {
 function startHandover() {
   const c = confirmByName(
     '【開始交接】\n' +
-    '按下後 SD4 立即凍結：\n' +
-    '・Odoo 所有未完成的 SD4 交貨單會被取消，改由盤點系統發「盤點出貨單」\n' +
+    '按下後開始交接，請暫停 SD4 出貨：\n' +
+    '・有效的 SD4 運單會取消原交貨單，改由盤點系統發「盤點出貨單」\n' +
     '・帳面套裝拆回散件，拍期初快照\n' +
     '・之後 SD4 不能收貨、調撥，直到並軌解凍\n' +
     '只在正式盤點開始那一刻按（例如 01-01 00:00）。')
@@ -153,13 +164,26 @@ function startMergeSkipCount() {
     '已錄入的盤點數不會寫回。倉庫當天出完貨後才按。')
   if (c) op('start_merge_skip_count', { confirm: c }, '不盤點並軌已開始，後台分段執行中')
 }
-function cont() { op('continue', {}, '已排程繼續') }
+function abortHandover() {
+  if (busy.value || s.value?.state !== 'handover') return
+  const c = confirmByName(
+    '取消本次交接？系統會在批次之間停止，恢復預留，將未出的有效運單轉回 Odoo。\n' +
+    '已取消的交貨單會有新單號。已拆的套裝按出貨需要重新組裝，不寫入盤點差額。\n' +
+    '請等「已交回 Odoo」後再出貨。'
+  )
+  if (c) op('abort_handover', { confirm: c }, '正在恢復，請等候交回 Odoo')
+}
+function cont() { op('continue', {}, '已核對續跑任務，請查看下方進度') }
 
 const batchPick = ref('')
 watch(() => s.value?.zone_batch?.id, (v) => { batchPick.value = v || '' }, { immediate: true })
 function setBatch() { op('set_batch', { batch_id: Number(batchPick.value) || null }, '已設定盤點批次') }
 
-const runSteps = computed(() => (s.value?.state === 'handover' ? data.value.steps.handover : data.value?.steps.merge) || [])
+const runSteps = computed(() => {
+  if (s.value?.state === 'handover') return data.value.steps.handover
+  const steps = data.value?.steps.merge || []
+  return s.value?.aborted ? steps.filter(x => ['reservations', 'return_open', 'assign', 'done'].includes(x.key)) : steps
+})
 const runIdx = computed(() => {
   const cur = s.value?.state === 'handover' ? s.value.handover_step : s.value?.merge_step
   return runSteps.value.findIndex(y => y.key === cur)
@@ -182,13 +206,13 @@ function go(name, query = {}) {
       <!-- 進度條 -->
       <div class="bg-white rounded-xl border border-gray-200 shadow-sm px-4 py-4 mb-4 overflow-x-auto" :class="{ 'opacity-60': loading && !running }">
         <ol class="flex items-start min-w-[760px]">
-          <li v-for="(g, i) in STAGES" :key="g.key" class="flex-1 relative">
+          <li v-for="(g, i) in visibleStages" :key="g.key" class="flex-1 relative">
             <div class="flex items-center">
               <span class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
                     :class="i < stageIdx ? 'bg-teal text-white' : i === stageIdx ? 'bg-[#2F6B5F] text-white ring-4 ring-[#EAF4F1]' : 'bg-gray-100 text-gray-400'">
                 {{ i < stageIdx ? '✓' : i + 1 }}
               </span>
-              <span v-if="i < STAGES.length - 1" class="h-0.5 flex-1 mx-1" :class="i < stageIdx ? 'bg-teal' : 'bg-gray-200'"></span>
+              <span v-if="i < visibleStages.length - 1" class="h-0.5 flex-1 mx-1" :class="i < stageIdx ? 'bg-teal' : 'bg-gray-200'"></span>
             </div>
             <div class="mt-2 pr-2">
               <div class="text-sm font-semibold" :class="i === stageIdx ? 'text-[#2F6B5F]' : i < stageIdx ? 'text-gray-700' : 'text-gray-400'">{{ g.label }}</div>
@@ -220,6 +244,7 @@ function go(name, query = {}) {
 
         <!-- 交接中 / 並軌中：分段進度 -->
         <div v-else-if="running" class="mt-3">
+          <p v-if="s.aborted" class="mb-3 text-amber-800">正在取消交接並恢復預留，暫勿出貨。</p>
           <ol class="flex flex-wrap gap-2">
             <li v-for="(x, i) in runSteps" :key="x.key"
                 class="text-xs rounded-full px-3 py-1 font-semibold"
@@ -234,6 +259,9 @@ function go(name, query = {}) {
               <span v-if="data.job.exc" class="ml-2 text-red-600">{{ data.job.exc }}</span>
             </template>
             <span v-else class="text-gray-400">（沒有在跑）</span>
+          </div>
+          <div v-if="s.state === 'handover' && canManage" class="mt-3">
+            <button type="button" class="g-btn border border-red-300 bg-white text-red-700" :disabled="busy" @click="abortHandover">取消交接並恢復 Odoo</button>
           </div>
           <div v-if="stuck && canManage" class="mt-3 flex items-center gap-3">
             <button type="button" class="g-btn g-btn-teal !px-5" :disabled="busy" @click="cont">從斷點繼續</button>
@@ -317,7 +345,8 @@ function go(name, query = {}) {
 
         <!-- 完成 -->
         <div v-else-if="s.state === 'done'" class="mt-3 text-sm text-gray-600">
-          已解凍，Odoo 接手出貨。還原交貨單 {{ fmtQty(st.restored_deliveries) }} 張，未出的單轉回 Odoo {{ fmtQty(st.returned_deliveries) }} 張。驗收結果見下面記錄。
+          <span v-if="s.aborted">交接已取消，已交回 Odoo。未出貨轉回 {{ fmtQty(st.returned_deliveries) }} 張，請查看下方預留記錄。</span>
+          <span v-else>已解凍，Odoo 接手出貨。還原交貨單 {{ fmtQty(st.restored_deliveries) }} 張，未出的單轉回 Odoo {{ fmtQty(st.returned_deliveries) }} 張。驗收結果見下面記錄。</span>
         </div>
       </div>
 
