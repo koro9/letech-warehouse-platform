@@ -23,8 +23,8 @@ export function getOverview(sessionId) {
 }
 
 /**
- * 流程按鈕：op = start_handover | continue | start_counting | set_batch | collect_counts | rebase | start_merge | note
- * start_handover / start_merge 要帶 { confirm: 場次名稱 }
+ * 流程按鈕：op = start_handover | abort_handover | continue | start_counting | set_batch | collect_counts | rebase | start_merge | note
+ * start_handover / abort_handover / start_merge / start_merge_skip_count 要帶 { confirm: 場次名稱 }
  */
 export function sessionOp(sessionId, op, body = {}) {
   return http.post(`/warehouse/ystk/session/${sessionId}/${op}`, body, { timeout: 300000 })
