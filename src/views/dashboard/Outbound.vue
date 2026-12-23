@@ -25,6 +25,7 @@ import { showToast } from '@/composables/useToast'
 import { usePageRefresh } from '@/composables/usePageRefresh'
 import RefreshButton from '@/components/RefreshButton.vue'
 import { printLabels } from '@/utils/labelRenderers'
+import { enableScanSound, scanSound } from '@/utils/outboundSound'
 
 // 強制出庫開關 — Koro 2026-09-30「暫時不用」。
 // 關掉之後:按鈕唔顯示, 未掃滿嘅錯誤提示亦都唔會再叫員工去撳一個唔存在嘅掣。
@@ -111,6 +112,7 @@ const totalScanned  = computed(() => items.value.reduce((s, i) => s + i.scanned,
 async function loadOrder() {
   const code = orderInput.value.trim()
   if (!code) return
+  enableScanSound()
   loading.value = true
   try {
     const data = await outbound.getOutboundOrder(code)
@@ -135,6 +137,7 @@ async function loadOrder() {
       // 触屏 −／＋／全數 要先扫到这一行一件才解锁（确认拿对货，AsaYau 2026-12-14 规格）
       unlocked: false,
       printed: 0,   // 这一行实际送去打印机的张数（「已印 N」）
+      cartonBarcode: '', // ＋／全數沿用该行最后一次成功扫码的贴标单位
       isBom: it.is_bom || false,
       components: (it.components || []).map((c) => ({
         sku: c.sku,
@@ -156,6 +159,7 @@ async function loadOrder() {
     scanErrors.value = []
     focusSku()
   } catch (err) {
+    scanSound(false)
     if (!err.handledByInterceptor) {
       showToast(`${code}：${err.response?.data?.error || '訂單不存在或不可出庫'}`, 'error')
     }
@@ -244,15 +248,18 @@ function hitToRows(hit) {
 async function scanSku() {
   const code = skuInput.value.trim()
   if (!code || !pickingId.value) return
+  enableScanSound()
   // 防 validate 进行中 / 后端解析中的双触发。
   // 一定要出声 —— 静默吞掉一枪就是少扫一件，员工看不出来，比慢一下严重得多。
   // (这个窗口只在扫到本地比不到的码时才有，实测 <0.3% 的行，一般碰不上)
   if (validating.value) {
+    scanSound(false)
     showToast('⏳ 正在提交出庫，請稍候再掃', 'warning')
     skuInput.value = ''
     return
   }
   if (resolving.value) {
+    scanSound(false)
     showToast(`⏳ 正在查 ${code}，請重掃這一件`, 'warning')
     skuInput.value = ''
     return
@@ -278,7 +285,14 @@ async function scanSku() {
         viaBackend = true
       } catch (err) {
         // 404 = 此单确实没这个码；其它错（断网/500）不进缓存，下次还能重试
-        if (err.response?.status === 404) scanCache.set(code, null)
+        if (err.response?.status !== 404) {
+          scanSound(false)
+          if (!err.handledByInterceptor) showToast('條碼查詢失敗，請重掃這一件', 'error')
+          skuInput.value = ''
+          focusSku()
+          return
+        }
+        scanCache.set(code, null)
         hit = null
       } finally {
         resolving.value = false
@@ -289,23 +303,24 @@ async function scanSku() {
   const item = hit && hit.item
   const comp = hit && hit.comp
   if (!item) {
+    scanSound(false)
     scanErrors.value.push({ code, type: 'barcode' })
     showToast(`❌ 此訂單無 ${code}`, 'error')
     skuInput.value = ''
     skuInputEl.value?.focus()
     return
   }
-  if (viaBackend) {
-    // 扫的不是这张单上显示的那个码 —— 告诉员工扫中的是谁，免得以为扫错了
-    showToast(`附加條碼 ${code} → ${comp ? comp.sku : item.sku}`, 'success')
-  }
   if (item.scanned >= item.required) {
+    scanSound(false)
     scanErrors.value.push({ code, type: 'qty' })
     showToast(`⚠️ ${item.sku} 已經齊數`, 'warning')
     skuInput.value = ''
     return
   }
+  if (viaBackend) showToast(`附加條碼 ${code} → ${comp ? comp.sku : item.sku}`, 'success')
+  scanSound(true)
   item.unlocked = true   // 扫到这一行（母件或子件）→ 解锁触屏按钮
+  item.cartonBarcode = !comp && isCartonScan(item, code) ? code : ''
 
   const copies = comp ? 1 : labelsForSets(item, 1)
   // 纯前端累加 — 不调 API，反应即时
@@ -386,9 +401,19 @@ function packComponent(item) {
   return item.components.length === 1 && Number.isInteger(c.qtyPer) && c.qtyPer > 1 ? c : null
 }
 
+// 单件码加倍数字母（如 4902777237268C）是系统生成的组合码，仍要展开贴标。
+// 只认扫中的独立母件条码，SKU、母子共用码都不作为原箱码。
+function isCartonScan(item, code) {
+  const c = packComponent(item)
+  if (!c || code === item.sku || code === c.sku) return false
+  return !c.barcodes.some(b => code === b ||
+    (code.startsWith(b) && /^[a-z]{1,2}$/i.test(code.slice(b.length))))
+}
+
 // 先扫 1 件再补齐 3 套 × 4 件，只追加 11 份。清空零头前计算，
 // 不依赖还在异步排队的 printed。扫码和提交给 Odoo 的数量仍按套计算。
 function labelsForSets(item, sets) {
+  if (item.cartonBarcode) return sets
   const c = packComponent(item)
   return c ? sets * c.qtyPer - c.scanned : sets
 }
@@ -401,9 +426,11 @@ function labelsForSets(item, sets) {
 const PRINT_GAP_MS = 1500
 let printChain = Promise.resolve()
 function queuePrint(item, n) {
-  if (!labelCandidates(item).length || n <= 0) return
+  // 排队期间可能从原箱切回散件，当前任务必须保留扫码当时的标签。
+  const candidates = labelCandidates(item)
+  if (!candidates.length || n <= 0) return
   printChain = printChain.then(async () => {
-    const labels = await resolveItemLabels(item)
+    const labels = await resolveItemLabels(candidates)
     // 用戶 spec 2026-06-18: 出库只打 Label Master 标签,不打条码标签。冇 master → 唔打 + tips。
     if (!labels.length) {
       showToast(`${item.sku} 冇 Label Master 標籤資料,未列印`, 'warning')
@@ -427,7 +454,8 @@ function labelCandidates(item) {
   const seen = new Set()
   // 同款多件装优先用单件标签，只有母件有资料时仍可回退。
   const pack = packComponent(item)
-  const candidates = pack ? [pack.barcode, item.barcode] : [item.barcode, ...item.components.map(c => c.barcode)]
+  const candidates = item.cartonBarcode ? [item.cartonBarcode, item.barcode, pack.barcode]
+    : pack ? [pack.barcode, item.barcode] : [item.barcode, ...item.components.map(c => c.barcode)]
   for (let b of candidates) {
     b = (b || '').trim()
     if (b && !seen.has(b)) { seen.add(b); out.push(b) }
@@ -462,8 +490,8 @@ async function lookupOne(bc) {
 }
 
 // 按候选条码依次查，返回第一个有 master 的 labels；都没有则 []。
-async function resolveItemLabels(item) {
-  for (const bc of labelCandidates(item)) {
+async function resolveItemLabels(candidates) {
+  for (const bc of candidates) {
     const r = await lookupOne(bc)
     if (r.labels && r.labels.length) return r.labels
   }
@@ -518,6 +546,7 @@ async function doValidate(force) {
     }
     reset()   // reset 自己會聚焦運單號框
   } catch (err) {
+    scanSound(false)
     if (!err.handledByInterceptor) {
       const code = err.response?.data?.error
       let msg = err.response?.data?.detail || err.response?.data?.error || '出庫失敗'
