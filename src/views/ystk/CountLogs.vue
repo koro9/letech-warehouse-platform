@@ -4,8 +4,9 @@ import { ref, watch } from 'vue'
 import { ystk } from '@/api'
 import { showToast } from '@/composables/useToast'
 import Pager from './Pager.vue'
+import RelatedSkus from './RelatedSkus.vue'
 import SessionBar from './SessionBar.vue'
-import { currentSession, downloadXlsx, errText, fmtQty, sessionId } from './shared'
+import { currentSession, downloadXlsx, errText, exportRelations, fmtQty, sessionId } from './shared'
 
 const PAGE_SIZE = 100
 const ACTIONS = [['', '全部'], ['count', '點數'], ['flag', '標記！'], ['unflag', '取消！'], ['clash', '兩人不同'], ['unknown', '系統沒有此條碼'], ['review', '主管處理']]
@@ -38,8 +39,8 @@ async function exportXlsx() {
   exporting.value = true
   try {
     const r = await ystk.getCountLogs(params(1, 20000))
-    const rows = [['時間', '同事', '動作', 'SKU', '品名', '位置', '到期日', '原數', '新數', '說明', '設備']]
-    for (const x of r.rows) rows.push([x.at, x.employee, x.action_label, x.sku, x.name, x.location, x.expiry, x.before, x.after, x.note, x.device])
+    const rows = [['時間', '同事', '動作', 'SKU', '品名', '位置', '到期日', '原數', '新數', '說明', '設備', '關聯 SKU（本場總數）']]
+    for (const x of r.rows) rows.push([x.at, x.employee, x.action_label, x.sku, x.name, x.location, x.expiry, x.before, x.after, x.note, x.device, exportRelations(x.related_skus)])
     await downloadXlsx(`${currentSession.value.name}_盤點操作記錄.xlsx`, rows, '操作記錄')
   } catch (err) {
     if (!err.handledByInterceptor) showToast(errText(err, '匯出失敗'), 'error')
@@ -81,7 +82,11 @@ async function exportXlsx() {
                 <td class="px-4 py-2 text-xs text-gray-500 whitespace-nowrap">{{ r.at?.slice(5, 16) }}</td>
                 <td class="px-4 py-2 whitespace-nowrap">{{ r.employee || '—' }}</td>
                 <td class="px-4 py-2 whitespace-nowrap" :class="['flag', 'clash', 'unknown'].includes(r.action) ? 'text-red-600 font-semibold' : ''">{{ r.action_label }}</td>
-                <td class="px-4 py-2"><div class="font-mono text-xs">{{ r.sku }}</div><div class="text-xs text-gray-400 truncate max-w-[260px]">{{ r.name }}</div></td>
+                <td class="px-4 py-2">
+                  <div class="font-mono text-xs">{{ r.sku }}</div>
+                  <div class="text-xs text-gray-400 truncate max-w-[260px]">{{ r.name }}</div>
+                  <RelatedSkus :items="r.related_skus" />
+                </td>
                 <td class="px-4 py-2 text-xs whitespace-nowrap">{{ r.location || '' }}<span v-if="r.expiry" class="font-mono"> · {{ r.expiry }}</span></td>
                 <td class="px-4 py-2 text-right tabular-nums whitespace-nowrap">
                   <template v-if="r.action === 'count' || r.action === 'unknown'">{{ fmtQty(r.before) }} → <b>{{ r.note === '刪除' ? '刪除' : fmtQty(r.after) }}</b></template>
