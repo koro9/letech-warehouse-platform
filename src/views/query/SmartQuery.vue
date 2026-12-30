@@ -2,8 +2,8 @@
 /**
  * 智能查詢中心
  *
- * 两个核心能力：
- *   1. 商品搜索：调 Odoo 后端 /api/warehouse/inventory/search，按 SKU/Barcode/中英文名 模糊搜
+ * 三个核心能力：
+ *   1. 商品搜索：调 Odoo 后端 /api/warehouse/inventory/search，按 SKU、主附條碼或中英文名搜尋
  *   2. 庫存查詢：调 Odoo 后端 /api/warehouse/inventory/stock，直连 stock.quant 实时数据
  *      → 替代了之前的 DEAR API 直连方案，凭据/CORS 代理/设置弹窗都不再需要
  *   3. SKU 家族查詢：调 /api/warehouse/inventory/family，把散裝 + 所有組合裝一次攤開
@@ -11,6 +11,7 @@
  *        只看单个 SKU 会误判：组合装没货但散装有，其实砌得出。
  */
 import { ref, nextTick } from 'vue'
+import QueryChoices from './QueryChoices.vue'
 import { inventory } from '@/api'
 import { useGlobalLoading } from '@/composables/useGlobalLoading'
 import { showToast } from '@/composables/useToast'
@@ -30,10 +31,10 @@ function focusEl(el) {
 }
 
 // ===== 庫存查詢 =====
-const invSku = ref('')
+const invQuery = ref('')
 const invLoading = ref(false)
-const invError = ref(null)        // { msg }
-const invResult = ref(null)       // { product, summary, by_warehouse }
+const invError = ref(null)        // { msg, suggestions }
+const invResult = ref(null)       // { product, summary, by_warehouse, sd4_shelves }
 
 // ===== SKU 家族查詢 =====
 const famQuery = ref('')
@@ -93,40 +94,46 @@ function toggleDetail(item) {
 }
 
 function fillInvAndSearch(sku) {
-  invSku.value = sku
+  invQuery.value = sku
   doInventory()
 }
 
 // ============================================================
 // 庫存查詢 — 直连 Odoo
 // ============================================================
+function queryError(err, q) {
+  const { error, suggestions = [] } = err.response?.data || {}
+  const ambiguous = error === 'ambiguous_product'
+  let msg = error || err.message || '查詢失敗'
+  if (ambiguous) msg = `「${q}」對應多個商品，請選擇 SKU`
+  else if (error === 'product_not_found') msg = `找不到「${q}」對應的商品`
+  else if (error === 'missing_sku' || error === 'missing_query') msg = '請輸入 SKU 或完整條碼'
+  else if (error === 'warehouse_not_found') msg = '找不到指定的倉庫'
+  return { msg, ambiguous, suggestions }
+}
+
 function clearInv() {
-  invSku.value = ''
+  invQuery.value = ''
   invResult.value = null
   invError.value = null
   focusEl(invInputEl)
 }
 
 async function doInventory() {
-  const sku = invSku.value.trim()
-  if (!sku) return
+  const q = invQuery.value.trim()
+  if (!q) return
   invLoading.value = true
   invError.value = null
   invResult.value = null
   try {
     await useGlobalLoading().run(async () => {
-      invResult.value = await inventory.getStock(sku)
+      invResult.value = await inventory.getStock(q)
     }, '查詢庫存中...')
   } catch (err) {
     if (err.handledByInterceptor) {
       // 拦截器已经弹 toast（403 / 409），UI 不再叠红框提示
     } else {
-      const code = err.response?.data?.error
-      let msg = err.message || '查詢失敗'
-      if (code === 'product_not_found') msg = '找不到此 SKU 對應的商品'
-      else if (code === 'missing_sku') msg = '請輸入 SKU'
-      else if (err.response?.data?.error) msg = err.response.data.error
-      invError.value = { msg }
+      invError.value = queryError(err, q)
     }
   } finally {
     invLoading.value = false
@@ -155,13 +162,7 @@ async function doFamily() {
     }, '查詢家族庫存中...')
   } catch (err) {
     if (!err.handledByInterceptor) {
-      const data = err.response?.data || {}
-      let msg = err.message || '查詢失敗'
-      if (data.error === 'product_not_found') msg = `搵唔到「${q}」`
-      else if (data.error === 'missing_query') msg = '請輸入 SKU 或條碼'
-      else if (data.error === 'warehouse_not_found') msg = '搵唔到指定嘅倉'
-      else if (data.error) msg = data.error
-      famError.value = { msg, suggestions: data.suggestions || [] }
+      famError.value = queryError(err, q)
     }
   } finally {
     famLoading.value = false
@@ -217,7 +218,7 @@ function fmtQty(n) {
               ref="searchInputEl"
               v-model="searchQuery"
               type="text"
-              placeholder="輸入 SKU / Barcode / 中英文名稱..."
+              placeholder="輸入 SKU、主條碼、附屬條碼或中英文名稱"
               class="w-full py-3.5 px-4 text-base rounded-2xl border-2 border-slate-300 outline-none transition-colors focus:border-blue-500 box-border"
             />
             <button
@@ -265,7 +266,7 @@ function fmtQty(n) {
                     <span class="font-mono font-bold text-blue-500 ml-1">{{ item.sku }}</span>
                   </div>
                   <div class="bg-white py-1 px-2.5 rounded-md border border-slate-200">
-                    <span class="text-slate-500">Barcode:</span>
+                    <span class="text-slate-500">主條碼</span>
                     <span class="font-mono font-bold text-emerald-500 ml-1">{{ item.barcode }}</span>
                   </div>
                 </div>
@@ -322,13 +323,13 @@ function fmtQty(n) {
           <div class="relative flex-1 min-w-[220px]">
             <input
               ref="invInputEl"
-              v-model="invSku"
+              v-model="invQuery"
               type="text"
-              placeholder="請輸入精確的 SKU (如: LT10009829)"
+              placeholder="輸入 SKU 或掃描完整主條碼、附屬條碼"
               class="w-full py-3.5 px-4 text-base rounded-2xl border-2 border-slate-300 outline-none transition-colors focus:border-emerald-500 box-border"
             />
             <button
-              v-if="invSku"
+              v-if="invQuery"
               type="button"
               class="absolute right-3 top-1/2 -translate-y-1/2 bg-transparent border-0 text-slate-400 text-lg p-1 cursor-pointer hover:text-slate-600"
               @click="clearInv"
@@ -345,12 +346,9 @@ function fmtQty(n) {
         <div
           v-if="!invResult && !invError"
           class="text-center text-slate-400 p-5 bg-slate-50 rounded-2xl border border-dashed border-slate-300"
-        >請輸入 SKU 或從上方搜尋結果點擊「查庫存」帶入資料。</div>
+        >查看單一 SKU 的總庫存、已分配、可用量及各倉庫分佈。也可從上方點擊「查庫存」。</div>
 
-        <div
-          v-if="invError"
-          class="p-4 rounded-xl font-bold border bg-red-50 text-red-600 border-red-200 mb-4"
-        >❌ 查詢失敗：{{ invError.msg }}</div>
+        <QueryChoices v-if="invError" :error="invError" @select="fillInvAndSearch" />
 
         <div v-if="invResult" class="mt-5">
           <!-- 商品信息 -->
@@ -365,7 +363,7 @@ function fmtQty(n) {
                 <div class="text-sm font-bold text-blue-500 font-mono">{{ invResult.product.sku }}</div>
               </div>
               <div class="bg-white py-2 px-3 rounded-xl border border-slate-200">
-                <div class="text-[11px] text-slate-500 font-bold">Barcode</div>
+                <div class="text-[11px] text-slate-500 font-bold">主條碼</div>
                 <div class="text-sm font-bold text-emerald-500 font-mono">{{ invResult.product.barcode || '—' }}</div>
               </div>
             </div>
@@ -435,6 +433,25 @@ function fmtQty(n) {
             v-else
             class="text-center text-slate-400 p-5 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-sm"
           >此商品在所有倉庫均無庫存記錄</div>
+
+          <div
+            v-if="Array.isArray(invResult.sd4_shelves)"
+            class="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm"
+          >
+            <span class="font-bold text-slate-700">📍 SD4 貨架位置</span>
+            <span v-if="!invResult.sd4_shelves.length" class="font-semibold text-amber-700">未分貨架</span>
+            <span
+              v-for="(shelf, index) in invResult.sd4_shelves"
+              :key="shelf.id"
+              class="inline-flex max-w-full items-center gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-emerald-900"
+            >
+              <span class="font-mono font-bold break-all">{{ shelf.path }}</span>
+              <span
+                v-if="index === 0 && invResult.sd4_shelves.length > 1"
+                class="shrink-0 rounded bg-emerald-700 px-1.5 py-0.5 text-xs font-semibold text-white"
+              >預設</span>
+            </span>
+          </div>
         </div>
       </div>
 
@@ -454,7 +471,7 @@ function fmtQty(n) {
               ref="famInputEl"
               v-model="famQuery"
               type="text"
-              placeholder="輸入 SKU 或掃條碼,按 Enter 即查"
+              placeholder="輸入 SKU 或掃描完整主條碼、附屬條碼"
               class="g-input w-full"
               :disabled="famLoading"
             />
@@ -472,22 +489,7 @@ function fmtQty(n) {
           <button v-if="famResult || famError" type="button" class="g-btn g-btn-ghost" @click="clearFam">清除</button>
         </form>
 
-        <!-- 查唔到 -->
-        <div v-if="famError" class="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm">
-          <p class="text-red-700 font-semibold">{{ famError.msg }}</p>
-          <div v-if="famError.suggestions?.length" class="mt-2">
-            <p class="text-slate-600 mb-1">你係咪搵緊:</p>
-            <ul class="space-y-1">
-              <li v-for="s in famError.suggestions" :key="s.sku">
-                <button
-                  class="font-mono text-indigo-600 hover:underline"
-                  @click="famQuery = s.sku; doFamily()"
-                >{{ s.sku }}</button>
-                <span class="text-slate-500 ml-2">{{ s.name }}</span>
-              </li>
-            </ul>
-          </div>
-        </div>
+        <QueryChoices v-if="famError" :error="famError" @select="famQuery = $event; doFamily()" />
 
         <div v-else-if="famResult" class="space-y-5">
           <!-- 警告:冇 BOM / 估計欠貨 -->

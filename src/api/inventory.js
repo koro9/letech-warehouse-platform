@@ -2,11 +2,10 @@ import http from './http'
 
 /**
  * 库存 — 智能查詢中心 + 后续库存对比等会用到
- * 后端契约：letech_warehouse_api 模块（待实现）
  */
 
 /**
- * 模糊搜索商品：SKU / Barcode / 中英文名都接受
+ * 搜尋商品：完整 SKU / 主附條碼優先，再按 SKU / 主條碼 / 中英文名模糊搜尋
  *
  * 后端契约：
  *   GET /api/warehouse/inventory/search?q=<keyword>
@@ -25,20 +24,22 @@ export function searchProducts(query) {
 }
 
 /**
- * 按 SKU 查实时库存（Odoo stock.quant 直连，已替代旧的 DEAR 调用）
+ * 按 SKU 或完整主附條碼查实时库存（Odoo stock.quant 直连，已替代旧的 DEAR 调用）
  *
  * 后端契约：
- *   GET /api/warehouse/inventory/stock?sku=<le_code>
+ *   GET /api/warehouse/inventory/stock?sku=<SKU或條碼>
  *   200 →
  *     {
  *       product:  { sku, name, name_en, barcode },
- *       summary:  { on_hand, reserved, available },
+ *       summary:  { on_hand, allocated, available },
+ *       sd4_shelves: [{ id, path }],  // SD4 有效綁定，預設在前，空陣列即未分貨架
  *       by_warehouse: [
  *         { warehouse_name, warehouse_code, on_hand, reserved, available },
  *         ...
  *       ]
  *     }
  *   400 { error: 'missing_sku' }
+ *   400 { error: 'ambiguous_product', suggestions: [{ sku, name }] }
  *   404 { error: 'product_not_found' }
  */
 export function getStock(sku) {
@@ -74,6 +75,7 @@ export function getStock(sku) {
  *       warnings: [string]                        // 没 BOM / 欠货提示
  *     }
  *   400 { error: 'missing_query' }
+ *   400 { error: 'ambiguous_product', suggestions: [{ sku, name }] }
  *   404 { error: 'product_not_found', suggestions: [{ sku, name }] }
  */
 export function getFamily(query, warehouse) {
