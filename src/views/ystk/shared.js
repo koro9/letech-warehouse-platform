@@ -58,3 +58,15 @@ export function errText(err, fallback = '操作失敗') {
 }
 
 export { downloadXlsx } from '@/views/zonecount/zoneShared'
+
+/** 關聯數量是同一場次的 SKU 總數，未點和確認為零分開顯示。 */
+export function relationSummary(item) {
+  const counted = item.counted == null ? '未點' : `已點 ${fmtQty(item.counted)}`
+  const counts = item.expected == null ? '本場無記錄' : `應有 ${fmtQty(item.expected)} · ${counted}`
+  const locations = item.locations?.length ? `位置 ${item.locations.join('、')}` : '無貨架標記'
+  return `${counts} · ${locations}`
+}
+
+export function exportRelations(items = []) {
+  return items.map(item => `${item.label}：${item.sku}（${relationSummary(item)}）`).join('；')
+}

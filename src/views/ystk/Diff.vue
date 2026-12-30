@@ -12,8 +12,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { ystk } from '@/api'
 import { showToast } from '@/composables/useToast'
 import Pager from './Pager.vue'
+import RelatedSkus from './RelatedSkus.vue'
 import SessionBar from './SessionBar.vue'
-import { currentSession, downloadXlsx, errText, fmtQty, sessionId } from './shared'
+import { currentSession, downloadXlsx, errText, exportRelations, fmtQty, sessionId } from './shared'
 
 const route = useRoute()
 const router = useRouter()
@@ -53,8 +54,8 @@ async function exportXlsx() {
   exporting.value = true
   try {
     const r = await ystk.getDiff(params(1, 20000))
-    const rows = [['SKU', '品名', '到期日', '期初A', '盤前淨出S1', '應有A-S1', '實盤C', '差額D']]
-    for (const x of r.rows) rows.push([x.product.sku, x.product.name, x.expiry, x.A, x.S, x.expected, x.C, x.D])
+    const rows = [['SKU', '品名', '到期日', '期初A', '盤前淨出S1', '應有A-S1', '實盤C', '差額D', '關聯 SKU（本場總數）']]
+    for (const x of r.rows) rows.push([x.product.sku, x.product.name, x.expiry, x.A, x.S, x.expected, x.C, x.D, exportRelations(x.related_skus)])
     const label = FILTERS.find(f => f[0] === filter.value)?.[1] || ''
     await downloadXlsx(`${currentSession.value.name}_實盤差額_${label}.xlsx`, rows, '實盤差額')
   } catch (err) {
@@ -108,7 +109,11 @@ const dCls = (d) => (d > 0 ? 'text-emerald-700' : d < 0 ? 'text-red-600' : 'text
                 <td class="px-4 py-2 text-right tabular-nums" :class="dCls(result.sum.D)">{{ fmtQty(result.sum.D) }}</td>
               </tr>
               <tr v-for="(r, i) in result?.rows || []" :key="i" class="border-t border-gray-100">
-                <td class="px-4 py-2"><div class="font-mono text-xs">{{ r.product.sku }}</div><div class="text-xs text-gray-400 truncate max-w-[320px]">{{ r.product.name }}</div></td>
+                <td class="px-4 py-2">
+                  <div class="font-mono text-xs">{{ r.product.sku }}</div>
+                  <div class="text-xs text-gray-400 truncate max-w-[320px]">{{ r.product.name }}</div>
+                  <RelatedSkus :items="r.related_skus" />
+                </td>
                 <td class="px-4 py-2 font-mono text-xs whitespace-nowrap">{{ r.expiry || '—' }}</td>
                 <td class="px-4 py-2 text-right tabular-nums">{{ fmtQty(r.A) }}</td>
                 <td class="px-4 py-2 text-right tabular-nums text-gray-500">{{ fmtQty(r.S) }}</td>

@@ -8,7 +8,8 @@ import { ref, watch } from 'vue'
 import { ystk } from '@/api'
 import { showToast } from '@/composables/useToast'
 import Pager from './Pager.vue'
-import { canManage, currentSession, downloadXlsx, errText, fmtQty, sessionId } from './shared'
+import RelatedSkus from './RelatedSkus.vue'
+import { canManage, currentSession, downloadXlsx, errText, exportRelations, fmtQty, sessionId } from './shared'
 
 const props = defineProps({
   filter: { type: String, default: 'review' },
@@ -76,11 +77,11 @@ async function exportXlsx() {
   exporting.value = true
   try {
     const r = await ystk.getCountSkus(params(1, 20000))
-    const rows = [['SKU', '品名', '狀態', '應有', '實點', '差異', '標記貨架', '位置 · 到期日 · 數量 · 同事', '！', '！原因']]
+    const rows = [['SKU', '品名', '狀態', '應有', '實點', '差異', '標記貨架', '位置 · 到期日 · 數量 · 同事', '！', '！原因', '關聯 SKU（本場總數）']]
     for (const x of r.rows) {
       rows.push([x.sku, x.name, STATUS[x.status]?.label || x.status, x.expected, x.counted ?? '', x.diff ?? '',
         x.marks.join('、'), x.lines.map(l => `${l.location}${l.expiry ? ' · ' + l.expiry : ''}：${l.qty}（${l.employee}）`).join('；'),
-        x.flag ? ({ open: '待處理', recount: '要求覆點', done: '已處理' }[x.flag.state]) : '', x.flag?.reason || ''])
+        x.flag ? ({ open: '待處理', recount: '要求覆點', done: '已處理' }[x.flag.state]) : '', x.flag?.reason || '', exportRelations(x.related_skus)])
     }
     const label = FILTERS.find(f => f[0] === flt.value)?.[1].replace('！', '') || ''
     await downloadXlsx(`${currentSession.value.name}_盤點_${label}.xlsx`, rows, '盤點')
@@ -136,6 +137,7 @@ const dCls = (d) => (d > 0 ? 'text-emerald-700' : d < 0 ? 'text-red-600' : 'text
                   <span class="text-[11px] font-bold rounded px-1.5 py-0.5" :class="STATUS[r.status]?.cls">{{ STATUS[r.status]?.label }}</span>
                 </div>
                 <div v-if="r.known" class="text-xs text-gray-500 max-w-[300px]">{{ r.name }}</div>
+                <RelatedSkus :items="r.related_skus" />
                 <div v-if="r.flag && r.flag.open" class="text-xs text-red-600 font-semibold mt-0.5">
                   ！{{ flagText(r.flag) }}
                   <span class="text-gray-400 font-normal">（{{ r.flag.by || '—' }} {{ r.flag.at?.slice(5, 16) }}）</span>
