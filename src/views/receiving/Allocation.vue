@@ -64,25 +64,30 @@ const saving = ref(false)
 // 分貨參考（業務 2026-11-24 Janet《日韓收貨分配 v5》）
 //   · 預設原畫面；按「分貨參考：展開」才顯示新增參考欄，再按「收起」切回（分完也一樣）
 //   · 切換只顯示/隱藏參考欄，不改 PO 狀態、分配數量、Remarks
-//   · 「剔除無3PL售賣SKU」是獨立開關，預設不勾、展開時不自動勾；勾上才隱藏所有來源都不走 3PL 的行
+//   · 「只看 3PL 在售或近 6 個月有 3PL 銷量」是獨立開關，預設不勾、展開時不自動勾；只改顯示，不改分貨數量
 //   · 參考數據只在展開或勾剔除時才向後端拉（不影響原畫面速度）
 // ============================================================
 const refOpen = ref(false)
 const excludeNo3pl = ref(false)
 const refData = ref(null)
 const refLoading = ref(false)
+let refRequest = 0
 
 async function loadRef() {
   if (!currentPO.value || refLoading.value) return
+  const req = ++refRequest
   refLoading.value = true
   try {
-    refData.value = await poApi.getAllocationReference(currentPO.value)
+    const data = await poApi.getAllocationReference(currentPO.value)
+    if (req === refRequest) refData.value = data
   } catch (err) {
+    if (req !== refRequest) return
+    if (!refData.value) excludeNo3pl.value = false
     if (!err.handledByInterceptor) {
       showToast(err.response?.data?.error || '分貨參考載入失敗', 'error')
     }
   } finally {
-    refLoading.value = false
+    if (req === refRequest) refLoading.value = false
   }
 }
 
@@ -94,10 +99,16 @@ function toggleRef() {
 watch(excludeNo3pl, (v) => { if (v && !refData.value) loadRef() })
 
 function resetRef() {
+  ++refRequest
+  refLoading.value = false
   refOpen.value = false
   excludeNo3pl.value = false
   refData.value = null
   hideTip()
+}
+
+function formerTitle(stores) {
+  return (stores || []).join('、') + ' 店近 6 個月曾經由 3PL 售出，現由 SD4 出貨'
 }
 
 function refOf(row) {
@@ -448,7 +459,7 @@ const filteredRows = computed(() => {
       if (filterCount.value === 'matched' && m !== false) return false
       if (filterCount.value === 'over' && m !== 'over') return false
     }
-    // 剔除無3PL售賣SKU：只隱藏所有來源（各店單品 + 所有 bundle）都不走 3PL 的；不看銷量
+    // 只看 3PL 在售或近 6 個月有 3PL 銷量：套用後端的單件及 BOM 家族資格
     if (excludeNo3pl.value && refData.value && !refOf(r)?.has_tpl) return false
     if (filterExpiry.value === 'no_date' && !hasNoDate(r)) return false
     if (filterExpiry.value === 'has_date' && hasNoDate(r)) return false
@@ -1302,7 +1313,7 @@ onActivated(_autoLoadFromQuery)
                 @click="toggleRef">分貨參考：{{ refOpen ? '收起' : '展開' }}</button>
         <label class="flex items-center gap-1 cursor-pointer select-none text-gray-600">
           <input v-model="excludeNo3pl" type="checkbox" class="accent-blue-600 cursor-pointer" />
-          剔除無3PL售賣SKU
+          只看 3PL 在售或近 6 個月有 3PL 銷量
         </label>
         <span v-if="refLoading" class="text-blue-500">載入參考中…</span>
         <span v-else-if="excludeNo3pl && refData" class="text-gray-500">原PO {{ rows.length }}行｜顯示 {{ filteredRows.length }}行</span>
@@ -1452,7 +1463,11 @@ onActivated(_autoLoadFromQuery)
                     <span v-else class="text-gray-300">—</span>
                   </td>
                   <td class="px-2.5 py-2 font-mono text-[11px] text-gray-500">{{ row.barcode }}</td>
-                  <td class="px-2.5 py-2 font-mono text-[11px] font-bold">{{ row.sku }}</td>
+                  <td class="px-2.5 py-2 font-mono text-[11px] font-bold">{{ row.sku }}
+                    <span v-if="refOf(row)?.former_tpl?.length" class="past-tpl" :title="formerTitle(refOf(row).former_tpl)">曾售 3PL · {{ refOf(row).former_tpl.join('、') }}</span>
+                    <span v-if="Object.keys(refOf(row)?.former_kits || {}).length" class="past-tpl"
+                          :title="Object.entries(refOf(row).former_kits).map(([sku, stores]) => sku + ' · ' + formerTitle(stores)).join('；')">組合裝曾售 3PL</span>
+                  </td>
                   <td class="px-2.5 py-2 text-xs truncate" :title="row.name">{{ row.name }}</td>
                   <!-- 有效期 — 點貨錄入，分配只讀 -->
                   <td class="px-2.5 py-2 text-[11px]" :class="(row.dates && row.dates.length) ? 'text-gray-600' : 'text-gray-300'" :title="fmtDates(row.dates)">
@@ -1612,6 +1627,7 @@ onActivated(_autoLoadFromQuery)
                   <td class="px-2.5 py-1.5">
                     <span class="text-[11px] text-blue-500">↳</span>
                     <span class="font-mono text-[11px] font-bold ml-1" style="color:#2563eb;">{{ c.sku }}</span>
+                    <span v-if="refOf(row)?.former_kits?.[c.sku]?.length" class="past-tpl" :title="formerTitle(refOf(row).former_kits[c.sku])">曾售 3PL · {{ refOf(row).former_kits[c.sku].join('、') }}</span>
                   </td>
                   <td class="px-2.5 py-1.5 text-[11px] text-gray-500">{{ c.name }} {{ c.label }}</td>
                   <td class="px-2.5 py-1.5 text-gray-300 text-center">—</td>
@@ -1869,7 +1885,9 @@ onActivated(_autoLoadFromQuery)
               <tbody>
                 <tr v-for="src in tipSources" :key="src.product_id" class="border-t border-gray-100">
                   <td class="px-2 py-1">
-                    <div class="font-mono font-bold" :class="src.is_base ? 'text-gray-800' : 'text-blue-600'">{{ src.sku }}</div>
+                    <div class="font-mono font-bold" :class="src.is_base ? 'text-gray-800' : 'text-blue-600'">{{ src.sku }}
+                      <span v-if="(src.is_base ? refOf(tip.row)?.former_tpl : refOf(tip.row)?.former_kits?.[src.sku])?.length" class="past-tpl">曾售 3PL</span>
+                    </div>
                     <div class="text-gray-400">{{ src.is_base ? `單個／${src.unit}` : `×${fmtN(src.factor)}／${src.unit}` }}</div>
                   </td>
                   <td class="px-2 py-1 text-center" :title="stockTitle(src.stock, src.unit)">
@@ -1928,4 +1946,8 @@ onActivated(_autoLoadFromQuery)
 .col-resize-handle:active {
   background: #2563eb;
 }
+</style>
+
+<style scoped>
+.past-tpl { display:inline-block; background:#ffedd5; color:#9a3412; border-radius:5px; font:600 11px/1.6 system-ui,sans-serif; padding:1px 5px; white-space:nowrap; }
 </style>
